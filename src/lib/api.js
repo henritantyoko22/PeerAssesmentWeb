@@ -1,10 +1,29 @@
 const API_BASE = '/api';
+const DEVICE_KEY_STORAGE = 'ps_device_key';
+
+function getClientDeviceKey() {
+  try {
+    let key = localStorage.getItem(DEVICE_KEY_STORAGE);
+    if (!key) {
+      key =
+        typeof crypto !== 'undefined' && crypto.randomUUID
+          ? crypto.randomUUID()
+          : `${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+      localStorage.setItem(DEVICE_KEY_STORAGE, key);
+    }
+    return key;
+  } catch {
+    return '';
+  }
+}
 
 async function request(path, options = {}) {
+  const deviceKey = getClientDeviceKey();
   const res = await fetch(`${API_BASE}${path}`, {
     credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
+      ...(deviceKey ? { 'x-device-key': deviceKey } : {}),
       ...(options.headers || {}),
     },
     ...options,

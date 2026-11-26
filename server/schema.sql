@@ -57,11 +57,16 @@ CREATE TABLE IF NOT EXISTS assessments (
   score_kompak NUMERIC(5, 2) NOT NULL CHECK (score_kompak >= 0 AND score_kompak <= 100),
   total_score NUMERIC(5, 2) NOT NULL CHECK (total_score >= 0 AND total_score <= 100),
   comment TEXT NOT NULL DEFAULT '',
+  device_id VARCHAR(120) NOT NULL DEFAULT '',
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_unique_assessor_per_group
   ON assessments (group_id, LOWER(TRIM(assessor_name)));
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_unique_device_per_group
+  ON assessments (group_id, device_id)
+  WHERE device_id <> '';
 
 CREATE INDEX IF NOT EXISTS idx_assessments_group_id
   ON assessments (group_id);

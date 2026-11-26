@@ -1,5 +1,6 @@
 import express from 'express';
 import cors from 'cors';
+import crypto from 'crypto';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
@@ -22,6 +23,7 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const PORT = Number(process.env.PORT || 3001);
 const SESSION_COOKIE_NAME = 'ps_admin_session';
+const DEVICE_COOKIE_NAME = 'ps_device_id';
 
 app.disable('x-powered-by');
 app.use(
@@ -122,6 +124,36 @@ function extractSessionToken(req) {
   const cookies = parseCookies(req);
   if (cookies[SESSION_COOKIE_NAME]) return cookies[SESSION_COOKIE_NAME];
   return '';
+}
+
+function getOrCreateDeviceId(req, res) {
+  const cookies = parseCookies(req);
+  const cookieDeviceId = String(cookies[DEVICE_COOKIE_NAME] || '').trim();
+  const headerDeviceKey = String(req.headers['x-device-key'] || '').trim().slice(0, 80);
+
+  if (cookieDeviceId) {
+    return cookieDeviceId;
+  }
+
+  const newDeviceId = headerDeviceKey || crypto.randomUUID();
+  const isProd = Boolean(process.env.VERCEL || process.env.NODE_ENV === 'production');
+  const attrs = [
+    `${DEVICE_COOKIE_NAME}=${encodeURIComponent(newDeviceId)}`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+    `Max-Age=${60 * 60 * 24 * 365}`,
+  ];
+  if (isProd) attrs.push('Secure');
+  const existing = res.getHeader('Set-Cookie');
+  if (Array.isArray(existing)) {
+    res.setHeader('Set-Cookie', [...existing, attrs.join('; ')]);
+  } else if (existing) {
+    res.setHeader('Set-Cookie', [String(existing), attrs.join('; ')]);
+  } else {
+    res.setHeader('Set-Cookie', attrs.join('; '));
+  }
+  return newDeviceId;
 }
 
 // Lazy init tabel Neon (penting untuk Vercel Serverless cold start)
@@ -739,8 +771,10 @@ app.get('/api/health', (_req, res) => {
 });
 
 // Sesi aktif untuk halaman Mahasiswa: otomatis mengembalikan kelompok yang sedang maju + daftar mahasiswa kelasnya
-app.get('/api/active-session', async (_req, res) => {
+app.get('/api/active-session', async (req, res) => {
   try {
+    const deviceId = getOrCreateDeviceId(req, res);
+
     if (isNeonConfigured) {
       const presentingRows = await sql`
         SELECT g.*, c.name AS class_name, c.description AS class_description
@@ -751,10 +785,10 @@ app.get('/api/active-session', async (_req, res) => {
         LIMIT 1
       `;
       if (presentingRows.length === 0) {
-        return res.json({ presenting_group: null, students: [] });
+        return res.json({ presenting_group: null, students: [], already_scored: false });
       }
       const grp = presentingRows[0];
-      const [students, countRows] = await Promise.all([
+      const [students, countRows, deviceScoredRows] = await Promise.all([
         sql`
           SELECT s.*, g.name AS group_name
           FROM students s
@@ -763,9 +797,15 @@ app.get('/api/active-session', async (_req, res) => {
           ORDER BY s.name ASC
         `,
         sql`SELECT COUNT(*)::int AS cnt FROM assessments WHERE group_id = ${grp.id}`,
+        sql`
+          SELECT id FROM assessments
+          WHERE group_id = ${grp.id} AND device_id = ${deviceId}
+          LIMIT 1
+        `,
       ]);
       const groupMembers = students.filter((s) => Number(s.group_id) === Number(grp.id));
       return res.json({
+        already_scored: deviceScoredRows.length > 0,
         presenting_group: {
           id: Number(grp.id),
           name: grp.name,
@@ -789,7 +829,7 @@ app.get('/api/active-session', async (_req, res) => {
 
     const demo = getDemoState();
     const grp = demo.groups.find((g) => g.status === 'presenting');
-    if (!grp) return res.json({ presenting_group: null, students: [] });
+    if (!grp) return res.json({ presenting_group: null, students: [], already_scored: false });
     const cls = demo.classes.find((c) => c.id === grp.class_id);
     const students = demo.students
       .filter((s) => s.class_id === grp.class_id)
@@ -799,12 +839,18 @@ app.get('/api/active-session', async (_req, res) => {
       }))
       .sort((a, b) => a.name.localeCompare(b.name));
     const assessmentCount = demo.assessments.filter((a) => a.group_id === grp.id).length;
+    const alreadyScored = demo.assessments.some(
+      (a) => a.group_id === grp.id && a.device_id === deviceId
+    );
 
     return res.json({
+      already_scored: alreadyScored,
       presenting_group: {
-        ...grp,
+        id: grp.id,
+        name: grp.name,
+        topic: grp.topic,
+        members: grp.members,
         class_name: cls?.name || 'Tanpa Kelas',
-        class_description: cls?.description || '',
         assessment_count: assessmentCount,
       },
       students,
@@ -1667,6 +1713,7 @@ app.get('/api/groups/:id/assessments', requireAdmin, async (req, res) => {
 
 app.post('/api/assessments', async (req, res) => {
   try {
+    const deviceId = getOrCreateDeviceId(req, res);
     const group_id = Number(req.body.group_id);
     const assessor_student_id = req.body.assessor_student_id
       ? Number(req.body.assessor_student_id)
@@ -1724,18 +1771,29 @@ app.post('/api/assessments', async (req, res) => {
         });
       }
 
-      const inserted = await sql`
+      // Cek 1 device hanya bisa menilai 1x untuk kelompok yang sama
+      const deviceCheck = await sql`
+        SELECT id FROM assessments
+        WHERE group_id = ${group_id} AND device_id = ${deviceId}
+        LIMIT 1
+      `;
+      if (deviceCheck.length > 0) {
+        return res.status(409).json({
+          error: 'Perangkat ini sudah memberikan nilai untuk kelompok ini. 1 perangkat hanya dapat menilai 1 kali per kelompok yang maju.',
+        });
+      }
+
+      await sql`
         INSERT INTO assessments (
           group_id, assessor_student_id, assessor_name, assessor_nim, assessor_group_id,
           score_materi, score_penyampaian, score_visual, score_kompak,
-          total_score, comment
+          total_score, comment, device_id
         )
         VALUES (
           ${group_id}, ${assessor_student_id}, ${assessor_name}, ${assessor_nim}, ${assessor_group_id},
           ${score_materi}, ${score_penyampaian}, ${score_visual}, ${score_kompak},
-          ${total_score}, ${comment}
+          ${total_score}, ${comment}, ${deviceId}
         )
-        RETURNING *
       `;
       return res.status(201).json({ ok: true });
     }
@@ -1779,6 +1837,15 @@ app.post('/api/assessments', async (req, res) => {
       });
     }
 
+    const deviceDup = demo.assessments.some(
+      (a) => a.group_id === group_id && a.device_id === deviceId
+    );
+    if (deviceDup) {
+      return res.status(409).json({
+        error: 'Perangkat ini sudah memberikan nilai untuk kelompok ini. 1 perangkat hanya dapat menilai 1 kali per kelompok yang maju.',
+      });
+    }
+
     const newAssessment = {
       id: demo.nextAssessmentId++,
       group_id,
@@ -1792,10 +1859,11 @@ app.post('/api/assessments', async (req, res) => {
       score_kompak,
       total_score,
       comment,
+      device_id: deviceId,
       created_at: new Date().toISOString(),
     };
     demo.assessments.push(newAssessment);
-    return res.status(201).json({ assessment: newAssessment });
+    return res.status(201).json({ ok: true });
   } catch (err) {
     if (err.code === '23505') {
       return res.status(409).json({

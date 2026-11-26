@@ -18,6 +18,7 @@ import { api } from '../lib/api';
 
 const presentingGroup = ref(null);
 const students = ref([]);
+const alreadyScoredThisGroup = ref(false);
 
 // Searchable combobox state untuk Nama / NIM mahasiswa
 const studentSearch = ref('');
@@ -32,9 +33,9 @@ const form = ref({
   assessor_student_id: '',
   assessor_name: '',
   assessor_nim: '',
-  score_materi: 85,
-  score_penyampaian: 85,
-  score_visual: 85,
+  score_materi: 0,
+  score_penyampaian: 0,
+  score_visual: 0,
   comment: '',
 });
 
@@ -121,6 +122,10 @@ async function loadActiveSession() {
     const res = await api.getActiveSession();
     presentingGroup.value = res.presenting_group || null;
     students.value = res.students || [];
+    const localFlag =
+      presentingGroup.value &&
+      localStorage.getItem(`ps_scored_group_${presentingGroup.value.id}`) === '1';
+    alreadyScoredThisGroup.value = Boolean(res.already_scored || localFlag);
     form.value.assessor_student_id = '';
     studentSearch.value = '';
   } catch (err) {
@@ -172,12 +177,20 @@ async function handleSubmit() {
 
     await api.submitAssessment(payload);
 
+    if (presentingGroup.value) {
+      try {
+        localStorage.setItem(`ps_scored_group_${presentingGroup.value.id}`, '1');
+      } catch {
+        // ignore
+      }
+    }
+
     successMsg.value = `Penilaian kamu untuk ${presentingGroup.value.name} (Kelas ${presentingGroup.value.class_name}) dengan nilai ${weightedTotal.value} berhasil disimpan!`;
 
     form.value.comment = '';
-    form.value.score_materi = 85;
-    form.value.score_penyampaian = 85;
-    form.value.score_visual = 85;
+    form.value.score_materi = 0;
+    form.value.score_penyampaian = 0;
+    form.value.score_visual = 0;
     await loadActiveSession();
   } catch (err) {
     error.value = err.message || 'Gagal mengirim penilaian.';
@@ -193,7 +206,7 @@ onMounted(loadActiveSession);
   <div class="max-w-3xl mx-auto space-y-6">
     <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
       <div>
-        <div class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-700 text-xs font-bold mb-2">
+        <div class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-200/80 text-slate-700 text-xs font-bold mb-2">
           <GraduationCap class="w-3.5 h-3.5" />
           <span>Penilaian Peer Assessment</span>
         </div>
@@ -252,6 +265,23 @@ onMounted(loadActiveSession);
       </p>
     </div>
 
+    <!-- Jika Device Ini Sudah Menilai Kelompok yang Sedang Maju -->
+    <div
+      v-else-if="!loading && presentingGroup && alreadyScoredThisGroup"
+      class="bg-white rounded-2xl border border-emerald-200 shadow-xs p-8 text-center space-y-3"
+    >
+      <div class="w-12 h-12 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center mx-auto">
+        <CheckCircle2 class="w-6 h-6" />
+      </div>
+      <h2 class="text-lg font-extrabold text-slate-900">
+        Perangkat Ini Sudah Menilai {{ presentingGroup.name }}
+      </h2>
+      <p class="text-sm text-slate-500 max-w-md mx-auto">
+        Setiap perangkat hanya dapat memberikan <strong>1 kali penilaian</strong> untuk kelompok yang sedang maju (<strong>{{ presentingGroup.name }}</strong> · Kelas {{ presentingGroup.class_name }}).
+        Tunggu kelompok berikutnya maju, lalu klik <strong>Muat Ulang Sesi</strong>.
+      </p>
+    </div>
+
     <!-- Form Penilaian Otomatis untuk Kelompok yang Sedang Maju -->
     <form
       v-else
@@ -270,27 +300,27 @@ onMounted(loadActiveSession);
 
         <div
           v-else-if="presentingGroup"
-          class="p-5 rounded-2xl bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-sm space-y-2"
+          class="p-5 rounded-2xl bg-slate-900 text-white shadow-sm space-y-2"
         >
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="flex items-center gap-2">
-              <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/20 text-[11px] font-bold uppercase tracking-wider">
-                <Radio class="w-3 h-3 animate-pulse text-emerald-300" />
+              <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-slate-800 text-emerald-300 text-[11px] font-bold uppercase tracking-wider">
+                <Radio class="w-3 h-3 animate-pulse text-emerald-400" />
                 Sedang Maju Sekarang
               </span>
-              <span class="px-2.5 py-0.5 rounded-full bg-black/20 text-xs font-bold">
+              <span class="px-2.5 py-0.5 rounded-full bg-slate-800 text-slate-200 text-xs font-bold">
                 Kelas {{ presentingGroup.class_name }}
               </span>
             </div>
-            <span class="text-xs text-indigo-100 font-medium">
+            <span class="text-xs text-slate-300 font-medium">
               {{ presentingGroup.assessment_count }} teman sudah menilai
             </span>
           </div>
           <div class="text-xl font-extrabold">
             {{ presentingGroup.name }} — {{ presentingGroup.topic }}
           </div>
-          <p v-if="presentingGroup.members" class="text-xs text-indigo-100 flex items-center gap-1.5">
-            <Users class="w-3.5 h-3.5 shrink-0" />
+          <p v-if="presentingGroup.members" class="text-xs text-slate-300 flex items-center gap-1.5">
+            <Users class="w-3.5 h-3.5 shrink-0 text-slate-400" />
             <span>Anggota: {{ presentingGroup.members }}</span>
           </p>
         </div>
@@ -431,7 +461,7 @@ onMounted(loadActiveSession);
             <div>
               <div class="flex items-center gap-2">
                 <span class="font-bold text-sm text-slate-900">{{ item.label }}</span>
-                <span class="px-2 py-0.5 rounded-md bg-indigo-100 text-indigo-700 text-[11px] font-bold">
+                <span class="px-2 py-0.5 rounded-md bg-slate-200/80 text-slate-700 text-[11px] font-bold">
                   Bobot {{ item.weight }}
                 </span>
               </div>
@@ -442,7 +472,7 @@ onMounted(loadActiveSession);
               type="number"
               min="0"
               max="100"
-              class="w-20 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-center font-extrabold text-indigo-700 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              class="w-20 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-center font-extrabold text-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-slate-900"
             />
           </div>
           <input
@@ -451,7 +481,7 @@ onMounted(loadActiveSession);
             min="0"
             max="100"
             step="1"
-            class="w-full h-2 bg-slate-200 rounded-lg cursor-pointer"
+            class="w-full h-2 bg-slate-200 rounded-lg cursor-pointer accent-slate-900"
           />
         </div>
       </div>
@@ -490,7 +520,7 @@ onMounted(loadActiveSession);
         <button
           type="submit"
           :disabled="submitting || !presentingGroup || isSelfGroup"
-          class="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-indigo-500 hover:bg-indigo-400 disabled:opacity-50 text-white font-bold text-sm transition cursor-pointer shadow-sm"
+          class="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-white hover:bg-slate-100 disabled:opacity-50 text-slate-900 font-bold text-sm transition cursor-pointer shadow-sm"
         >
           <Send class="w-4 h-4" />
           <span>{{ submitting ? 'Menyimpan...' : 'Kirim Penilaian' }}</span>

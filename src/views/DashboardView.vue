@@ -265,23 +265,23 @@ onMounted(loadDashboard);
     <div
       v-for="pg in summary.presenting_groups"
       :key="pg.id"
-      class="relative overflow-hidden rounded-2xl bg-gradient-to-r from-indigo-600 via-violet-600 to-purple-600 text-white p-5 sm:p-6 shadow-md shadow-indigo-200/70"
+      class="relative overflow-hidden rounded-2xl bg-slate-900 text-white p-5 sm:p-6 shadow-sm"
     >
       <div class="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div class="space-y-1">
           <div class="flex items-center flex-wrap gap-2">
-            <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/15 text-xs font-bold uppercase tracking-wider">
-              <Radio class="w-3.5 h-3.5 animate-pulse text-emerald-300" />
+            <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-800 text-emerald-300 text-xs font-bold uppercase tracking-wider">
+              <Radio class="w-3.5 h-3.5 animate-pulse text-emerald-400" />
               Sedang Presentasi
             </span>
-            <span class="px-2.5 py-1 rounded-full bg-black/20 text-xs font-bold">
+            <span class="px-2.5 py-1 rounded-full bg-slate-800 text-slate-200 text-xs font-bold">
               Kelas {{ pg.class_name }}
             </span>
           </div>
           <h2 class="text-xl sm:text-2xl font-extrabold">
             {{ pg.name }} — {{ pg.topic }}
           </h2>
-          <p class="text-sm text-indigo-100">
+          <p class="text-sm text-slate-300">
             Anggota: {{ pg.members || 'Belum diisi' }} ·
             <strong>{{ pg.assessment_count }}</strong> teman sudah memberi nilai
           </p>
@@ -289,7 +289,7 @@ onMounted(loadDashboard);
         <RouterLink
           :to="{ path: '/', query: { class_id: pg.class_id, group: pg.id } }"
           target="_blank"
-          class="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-white text-indigo-700 font-bold text-sm hover:bg-indigo-50 transition shrink-0 shadow-sm"
+          class="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-white text-slate-900 font-bold text-sm hover:bg-slate-100 transition shrink-0"
         >
           <span>Buka Form Penilaian</span>
           <ArrowRight class="w-4 h-4" />
@@ -301,7 +301,7 @@ onMounted(loadDashboard);
     <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
       <!-- NILAI TERTINGGI -->
       <div
-        class="rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white p-5 shadow-sm flex flex-col justify-between"
+        class="rounded-2xl bg-emerald-600 text-white p-5 shadow-xs flex flex-col justify-between"
       >
         <div class="flex items-center justify-between">
           <span class="text-xs font-bold uppercase tracking-wider text-emerald-100">
@@ -335,7 +335,7 @@ onMounted(loadDashboard);
 
       <!-- NILAI TERENDAH -->
       <div
-        class="rounded-2xl bg-gradient-to-br from-rose-500 to-orange-500 text-white p-5 shadow-sm flex flex-col justify-between"
+        class="rounded-2xl bg-rose-600 text-white p-5 shadow-xs flex flex-col justify-between"
       >
         <div class="flex items-center justify-between">
           <span class="text-xs font-bold uppercase tracking-wider text-rose-100">

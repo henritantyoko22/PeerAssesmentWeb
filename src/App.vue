@@ -95,13 +95,13 @@ onMounted(async () => {
   <!-- ========================================================= -->
   <div
     v-if="!isAdminLayout"
-    class="min-h-screen flex flex-col bg-gradient-to-b from-indigo-50/70 via-slate-50 to-slate-100 text-slate-900"
+    class="min-h-screen flex flex-col bg-slate-50 text-slate-900"
   >
-    <header class="sticky top-0 z-30 bg-white/85 backdrop-blur-md border-b border-indigo-100">
+    <header class="sticky top-0 z-30 bg-white border-b border-slate-200">
       <div class="max-w-4xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
         <div class="flex items-center gap-2.5">
           <div
-            class="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-600 to-sky-500 text-white flex items-center justify-center shadow-sm shadow-indigo-200"
+            class="w-9 h-9 rounded-xl bg-slate-900 text-white flex items-center justify-center"
           >
             <GraduationCap class="w-5 h-5" />
           </div>
@@ -135,7 +135,7 @@ onMounted(async () => {
     <!-- Jika belum login sebagai Dosen: Tampilkan Halaman Login Portal Dosen -->
     <div
       v-if="!isAdmin && !checkingAdmin"
-      class="flex-1 flex flex-col items-center justify-center p-4 bg-gradient-to-br from-slate-950 via-slate-900 to-indigo-950"
+      class="flex-1 flex flex-col items-center justify-center p-4 bg-slate-900"
     >
       <div class="w-full max-w-md bg-white rounded-3xl shadow-2xl p-7 sm:p-8 space-y-6">
         <div class="text-center space-y-2">

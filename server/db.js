@@ -165,10 +165,17 @@ export async function ensureNeonTables() {
   `;
 
   await sql`ALTER TABLE assessments ADD COLUMN IF NOT EXISTS assessor_student_id INTEGER REFERENCES students(id) ON DELETE SET NULL`;
+  await sql`ALTER TABLE assessments ADD COLUMN IF NOT EXISTS device_id VARCHAR(120) NOT NULL DEFAULT ''`;
 
   await sql`
     CREATE UNIQUE INDEX IF NOT EXISTS idx_unique_assessor_per_group
       ON assessments (group_id, LOWER(TRIM(assessor_name)))
+  `;
+
+  await sql`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_unique_device_per_group
+      ON assessments (group_id, device_id)
+      WHERE device_id <> ''
   `;
 
   await sql`
