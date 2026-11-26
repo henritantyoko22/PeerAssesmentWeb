@@ -368,40 +368,40 @@ onMounted(loadDashboard);
       </div>
 
       <!-- RATA-RATA KELAS -->
-      <div class="rounded-2xl bg-white border border-slate-200/80 p-5 shadow-xs flex flex-col justify-between">
+      <div class="rounded-2xl bg-blue-600 text-white p-5 shadow-xs flex flex-col justify-between">
         <div class="flex items-center justify-between">
-          <span class="text-xs font-bold uppercase tracking-wider text-slate-500">
+          <span class="text-xs font-bold uppercase tracking-wider text-blue-100">
             Rata-Rata {{ selectedClassObj ? selectedClassObj.name : 'Semua Kelas' }}
           </span>
-          <div class="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
+          <div class="w-9 h-9 rounded-xl bg-white/20 text-white flex items-center justify-center">
             <BarChart3 class="w-5 h-5" />
           </div>
         </div>
         <div class="mt-4">
-          <div class="text-3xl font-extrabold text-slate-900">
+          <div class="text-3xl font-extrabold tracking-tight text-white">
             {{ formatScore(summary.overall_average) }}
           </div>
-          <p class="text-xs text-slate-500 mt-1">
+          <p class="text-xs text-blue-100 mt-1">
             {{ summary.scored_groups }} dari {{ summary.total_groups }} kelompok telah dinilai
           </p>
         </div>
       </div>
 
       <!-- TOTAL PENILAIAN MASUK -->
-      <div class="rounded-2xl bg-white border border-slate-200/80 p-5 shadow-xs flex flex-col justify-between">
+      <div class="rounded-2xl bg-slate-900 text-white p-5 shadow-xs flex flex-col justify-between">
         <div class="flex items-center justify-between">
-          <span class="text-xs font-bold uppercase tracking-wider text-slate-500">
+          <span class="text-xs font-bold uppercase tracking-wider text-slate-300">
             Total Penilaian & Mahasiswa
           </span>
-          <div class="w-9 h-9 rounded-xl bg-violet-50 text-violet-600 flex items-center justify-center">
+          <div class="w-9 h-9 rounded-xl bg-white/15 text-white flex items-center justify-center">
             <Users class="w-5 h-5" />
           </div>
         </div>
         <div class="mt-4">
-          <div class="text-3xl font-extrabold text-slate-900">
+          <div class="text-3xl font-extrabold tracking-tight text-white">
             {{ summary.total_assessments }}
           </div>
-          <p class="text-xs text-slate-500 mt-1">
+          <p class="text-xs text-slate-300 mt-1">
             Penilaian masuk · {{ summary.total_students }} mahasiswa terdaftar
           </p>
         </div>
