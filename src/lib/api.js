@@ -1,24 +1,10 @@
 const API_BASE = '/api';
-const ADMIN_TOKEN_KEY = 'peerscore_admin_token';
-
-export function getAdminToken() {
-  return localStorage.getItem(ADMIN_TOKEN_KEY) || '';
-}
-
-export function setAdminToken(token) {
-  localStorage.setItem(ADMIN_TOKEN_KEY, token);
-}
-
-export function clearAdminToken() {
-  localStorage.removeItem(ADMIN_TOKEN_KEY);
-}
 
 async function request(path, options = {}) {
-  const token = getAdminToken();
   const res = await fetch(`${API_BASE}${path}`, {
+    credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
-      ...(token ? { 'x-admin-token': token } : {}),
       ...(options.headers || {}),
     },
     ...options,
@@ -35,12 +21,13 @@ export const api = {
   getHealth: () => request('/health'),
   getActiveSession: () => request('/active-session'),
 
-  // Auth & User Management Dosen (Admin)
+  // Auth & User Management Dosen (Admin — HttpOnly Cookie Session)
   adminLogin: (username, password) =>
     request('/admin/login', {
       method: 'POST',
       body: JSON.stringify({ username, password }),
     }),
+  adminLogout: () => request('/admin/logout', { method: 'POST' }),
   verifyAdmin: () => request('/admin/verify'),
   getAdminUsers: () => request('/admin/users'),
   createAdminUser: (payload) =>

@@ -6,7 +6,6 @@ import dotenv from 'dotenv';
 import {
   sql,
   isNeonConfigured,
-  ADMIN_PASSWORD,
   ensureNeonTables,
   getDemoState,
   hashPassword,
@@ -22,9 +21,108 @@ const __dirname = path.dirname(__filename);
 
 const app = express();
 const PORT = Number(process.env.PORT || 3001);
+const SESSION_COOKIE_NAME = 'ps_admin_session';
 
-app.use(cors());
+app.disable('x-powered-by');
+app.use(
+  cors({
+    origin: true,
+    credentials: true,
+  })
+);
 app.use(express.json({ limit: '5mb' }));
+
+// Security headers & no-store untuk semua API response
+app.use('/api', (_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  res.setHeader('Pragma', 'no-cache');
+  next();
+});
+
+// Rate limiter sederhana in-memory untuk mencegah brute-force login admin
+const loginAttempts = new Map();
+const MAX_LOGIN_ATTEMPTS = 5;
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+
+function getClientIp(req) {
+  const fwd = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  return fwd || req.socket?.remoteAddress || 'unknown';
+}
+
+function checkLoginRateLimit(ip) {
+  const now = Date.now();
+  const rec = loginAttempts.get(ip);
+  if (!rec || now > rec.resetAt) {
+    return { allowed: true };
+  }
+  if (rec.count >= MAX_LOGIN_ATTEMPTS) {
+    return { allowed: false, retryAfterSec: Math.ceil((rec.resetAt - now) / 1000) };
+  }
+  return { allowed: true };
+}
+
+function recordFailedLogin(ip) {
+  const now = Date.now();
+  const rec = loginAttempts.get(ip);
+  if (!rec || now > rec.resetAt) {
+    loginAttempts.set(ip, { count: 1, resetAt: now + LOGIN_WINDOW_MS });
+  } else {
+    rec.count += 1;
+  }
+}
+
+function clearLoginAttempts(ip) {
+  loginAttempts.delete(ip);
+}
+
+function parseCookies(req) {
+  const header = String(req.headers.cookie || '');
+  const result = {};
+  if (!header) return result;
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    result[key] = decodeURIComponent(val);
+  }
+  return result;
+}
+
+function setSessionCookie(res, token) {
+  const isProd = Boolean(process.env.VERCEL || process.env.NODE_ENV === 'production');
+  const attrs = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Strict',
+    `Max-Age=${60 * 60 * 24 * 7}`,
+  ];
+  if (isProd) attrs.push('Secure');
+  res.setHeader('Set-Cookie', attrs.join('; '));
+}
+
+function clearSessionCookie(res) {
+  const isProd = Boolean(process.env.VERCEL || process.env.NODE_ENV === 'production');
+  const attrs = [
+    `${SESSION_COOKIE_NAME}=`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Strict',
+    'Max-Age=0',
+  ];
+  if (isProd) attrs.push('Secure');
+  res.setHeader('Set-Cookie', attrs.join('; '));
+}
+
+function extractSessionToken(req) {
+  const cookies = parseCookies(req);
+  if (cookies[SESSION_COOKIE_NAME]) return cookies[SESSION_COOKIE_NAME];
+  return '';
+}
 
 // Lazy init tabel Neon (penting untuk Vercel Serverless cold start)
 let dbInitPromise = null;
@@ -41,7 +139,7 @@ app.use('/api', async (_req, res, next) => {
     next();
   } catch (err) {
     console.error('Neon init error:', err);
-    res.status(500).json({ error: 'Gagal menghubungkan ke database Neon.', detail: err.message });
+    res.status(500).json({ error: 'Layanan sementara tidak tersedia.' });
   }
 });
 
@@ -50,18 +148,15 @@ app.use('/api', async (_req, res, next) => {
 // ==========================================
 
 async function requireAdmin(req, res, next) {
-  const token = String(req.headers['x-admin-token'] || '').trim();
+  const token = extractSessionToken(req);
   if (!token) {
-    return res.status(401).json({
-      error: 'Akses khusus Dosen (Admin). Silakan masuk sebagai Admin terlebih dahulu.',
-    });
+    return res.status(401).json({ error: 'Akses ditolak.' });
   }
 
   const decoded = verifyAdminToken(token);
   if (!decoded) {
-    return res.status(401).json({
-      error: 'Sesi login Admin sudah kedaluwarsa atau tidak valid. Silakan masuk kembali.',
-    });
+    clearSessionCookie(res);
+    return res.status(401).json({ error: 'Sesi tidak valid.' });
   }
 
   try {
@@ -70,21 +165,23 @@ async function requireAdmin(req, res, next) {
         SELECT id, username, full_name FROM admin_users WHERE id = ${decoded.id}
       `;
       if (rows.length === 0) {
-        return res.status(401).json({ error: 'Akun admin tidak ditemukan.' });
+        clearSessionCookie(res);
+        return res.status(401).json({ error: 'Akses ditolak.' });
       }
       req.adminUser = rows[0];
     } else {
       const demo = getDemoState();
       const found = demo.admin_users.find((u) => u.id === decoded.id);
       if (!found) {
-        return res.status(401).json({ error: 'Akun admin tidak ditemukan.' });
+        clearSessionCookie(res);
+        return res.status(401).json({ error: 'Akses ditolak.' });
       }
       req.adminUser = { id: found.id, username: found.username, full_name: found.full_name };
     }
     next();
   } catch (err) {
     console.error('requireAdmin error:', err);
-    res.status(500).json({ error: 'Gagal memverifikasi sesi admin.' });
+    res.status(500).json({ error: 'Terjadi kesalahan sistem.' });
   }
 }
 
@@ -345,7 +442,15 @@ function buildDashboardData(classes, groups, students, assessments, filterClassI
 
 app.post('/api/admin/login', async (req, res) => {
   try {
-    const username = String(req.body.username || 'admin').trim().toLowerCase();
+    const ip = getClientIp(req);
+    const rate = checkLoginRateLimit(ip);
+    if (!rate.allowed) {
+      return res.status(429).json({
+        error: 'Terlalu banyak percobaan login gagal. Coba lagi beberapa menit lagi.',
+      });
+    }
+
+    const username = String(req.body.username || '').trim().toLowerCase();
     const password = String(req.body.password || '');
 
     if (!username || !password) {
@@ -366,25 +471,34 @@ app.post('/api/admin/login', async (req, res) => {
     }
 
     if (!user || !verifyPassword(password, user.password_hash)) {
-      return res.status(401).json({ error: 'Username atau password Admin salah.' });
+      recordFailedLogin(ip);
+      return res.status(401).json({ error: 'Username atau password salah.' });
     }
 
+    clearLoginAttempts(ip);
     const safeUser = {
       id: Number(user.id),
       username: user.username,
       full_name: user.full_name || '',
     };
     const token = signAdminToken(safeUser);
-    return res.json({ authenticated: true, token, user: safeUser });
+    setSessionCookie(res, token);
+    // Token disimpan di HttpOnly Cookie, TIDAK dikirim di JSON body
+    return res.json({ authenticated: true, user: safeUser });
   } catch (err) {
     console.error('POST /api/admin/login error:', err);
-    res.status(500).json({ error: 'Gagal melakukan login admin.', detail: err.message });
+    res.status(500).json({ error: 'Gagal melakukan login.' });
   }
+});
+
+app.post('/api/admin/logout', (_req, res) => {
+  clearSessionCookie(res);
+  res.json({ ok: true });
 });
 
 app.get('/api/admin/verify', async (req, res) => {
   try {
-    const token = String(req.headers['x-admin-token'] || '').trim();
+    const token = extractSessionToken(req);
     const decoded = verifyAdminToken(token);
     if (!decoded) return res.json({ authenticated: false, user: null });
 
@@ -392,16 +506,23 @@ app.get('/api/admin/verify', async (req, res) => {
       const rows = await sql`
         SELECT id, username, full_name FROM admin_users WHERE id = ${decoded.id}
       `;
-      if (rows.length === 0) return res.json({ authenticated: false, user: null });
-      return res.json({ authenticated: true, user: rows[0] });
+      if (rows.length === 0) {
+        clearSessionCookie(res);
+        return res.json({ authenticated: false, user: null });
+      }
+      return res.json({ authenticated: true, user: rows[0], neon_configured: true });
     }
 
     const demo = getDemoState();
     const found = demo.admin_users.find((u) => u.id === decoded.id);
-    if (!found) return res.json({ authenticated: false, user: null });
+    if (!found) {
+      clearSessionCookie(res);
+      return res.json({ authenticated: false, user: null });
+    }
     return res.json({
       authenticated: true,
       user: { id: found.id, username: found.username, full_name: found.full_name },
+      neon_configured: false,
     });
   } catch {
     res.json({ authenticated: false, user: null });
@@ -430,7 +551,7 @@ app.get('/api/admin/users', requireAdmin, async (_req, res) => {
     });
   } catch (err) {
     console.error('GET /api/admin/users error:', err);
-    res.status(500).json({ error: 'Gagal memuat daftar user admin.', detail: err.message });
+    res.status(500).json({ error: 'Gagal memuat daftar user admin.' });
   }
 });
 
@@ -491,7 +612,7 @@ app.post('/api/admin/users', requireAdmin, async (req, res) => {
       return res.status(409).json({ error: 'Username sudah digunakan.' });
     }
     console.error('POST /api/admin/users error:', err);
-    res.status(500).json({ error: 'Gagal menambahkan user admin.', detail: err.message });
+    res.status(500).json({ error: 'Gagal menambahkan user admin.' });
   }
 });
 
@@ -570,7 +691,7 @@ app.patch('/api/admin/users/:id', requireAdmin, async (req, res) => {
     });
   } catch (err) {
     console.error('PATCH /api/admin/users/:id error:', err);
-    res.status(500).json({ error: 'Gagal memperbarui user admin.', detail: err.message });
+    res.status(500).json({ error: 'Gagal memperbarui user admin.' });
   }
 });
 
@@ -605,7 +726,7 @@ app.delete('/api/admin/users/:id', requireAdmin, async (req, res) => {
     return res.json({ deleted: true, id });
   } catch (err) {
     console.error('DELETE /api/admin/users/:id error:', err);
-    res.status(500).json({ error: 'Gagal menghapus user admin.', detail: err.message });
+    res.status(500).json({ error: 'Gagal menghapus user admin.' });
   }
 });
 
@@ -614,11 +735,7 @@ app.delete('/api/admin/users/:id', requireAdmin, async (req, res) => {
 // ==========================================
 
 app.get('/api/health', (_req, res) => {
-  res.json({
-    ok: true,
-    database: isNeonConfigured ? 'neon-postgresql' : 'demo-memory',
-    neon_configured: isNeonConfigured,
-  });
+  res.json({ ok: true });
 });
 
 // Sesi aktif untuk halaman Mahasiswa: otomatis mengembalikan kelompok yang sedang maju + daftar mahasiswa kelasnya
@@ -650,16 +767,23 @@ app.get('/api/active-session', async (_req, res) => {
       const groupMembers = students.filter((s) => Number(s.group_id) === Number(grp.id));
       return res.json({
         presenting_group: {
-          ...grp,
           id: Number(grp.id),
-          class_id: grp.class_id ? Number(grp.class_id) : null,
+          name: grp.name,
+          topic: grp.topic,
+          class_name: grp.class_name || '',
           members:
             groupMembers.length > 0
               ? groupMembers.map((s) => s.name).join(', ')
               : grp.members || '',
           assessment_count: countRows[0]?.cnt || 0,
         },
-        students,
+        students: students.map((s) => ({
+          id: Number(s.id),
+          nim: s.nim,
+          name: s.name,
+          group_id: s.group_id ? Number(s.group_id) : null,
+          group_name: s.group_name || null,
+        })),
       });
     }
 
@@ -687,11 +811,11 @@ app.get('/api/active-session', async (_req, res) => {
     });
   } catch (err) {
     console.error('GET /api/active-session error:', err);
-    res.status(500).json({ error: 'Gagal memuat sesi presentasi aktif.', detail: err.message });
+    res.status(500).json({ error: 'Gagal memuat sesi presentasi aktif.' });
   }
 });
 
-app.get('/api/dashboard', async (req, res) => {
+app.get('/api/dashboard', requireAdmin, async (req, res) => {
   try {
     const classId = req.query.class_id ? Number(req.query.class_id) : null;
 
@@ -721,7 +845,7 @@ app.get('/api/dashboard', async (req, res) => {
     });
   } catch (err) {
     console.error('GET /api/dashboard error:', err);
-    res.status(500).json({ error: 'Gagal memuat data dashboard.', detail: err.message });
+    res.status(500).json({ error: 'Gagal memuat data dashboard.' });
   }
 });
 
@@ -729,7 +853,7 @@ app.get('/api/dashboard', async (req, res) => {
 // CLASSES ROUTES
 // ==========================================
 
-app.get('/api/classes', async (_req, res) => {
+app.get('/api/classes', requireAdmin, async (_req, res) => {
   try {
     if (isNeonConfigured) {
       const [classes, groups, students, assessments] = await Promise.all([
@@ -752,7 +876,7 @@ app.get('/api/classes', async (_req, res) => {
     return res.json({ classes: data.classes });
   } catch (err) {
     console.error('GET /api/classes error:', err);
-    res.status(500).json({ error: 'Gagal memuat daftar kelas.', detail: err.message });
+    res.status(500).json({ error: 'Gagal memuat daftar kelas.' });
   }
 });
 
@@ -790,7 +914,7 @@ app.post('/api/classes', requireAdmin, async (req, res) => {
       return res.status(409).json({ error: 'Nama kelas sudah terdaftar.' });
     }
     console.error('POST /api/classes error:', err);
-    res.status(500).json({ error: 'Gagal membuat kelas.', detail: err.message });
+    res.status(500).json({ error: 'Gagal membuat kelas.' });
   }
 });
 
@@ -818,7 +942,7 @@ app.delete('/api/classes/:id', requireAdmin, async (req, res) => {
     return res.json({ deleted: true, id });
   } catch (err) {
     console.error('DELETE /api/classes/:id error:', err);
-    res.status(500).json({ error: 'Gagal menghapus kelas.', detail: err.message });
+    res.status(500).json({ error: 'Gagal menghapus kelas.' });
   }
 });
 
@@ -1034,7 +1158,7 @@ app.post('/api/import/json', requireAdmin, async (req, res) => {
 // STUDENTS ROUTES
 // ==========================================
 
-app.get('/api/students', async (req, res) => {
+app.get('/api/students', requireAdmin, async (req, res) => {
   try {
     const classId = req.query.class_id ? Number(req.query.class_id) : null;
 
@@ -1070,7 +1194,7 @@ app.get('/api/students', async (req, res) => {
     return res.json({ students: list });
   } catch (err) {
     console.error('GET /api/students error:', err);
-    res.status(500).json({ error: 'Gagal memuat daftar mahasiswa.', detail: err.message });
+    res.status(500).json({ error: 'Gagal memuat daftar mahasiswa.' });
   }
 });
 
@@ -1143,7 +1267,7 @@ app.patch('/api/students/:id', requireAdmin, async (req, res) => {
     return res.json({ student });
   } catch (err) {
     console.error('PATCH /api/students/:id error:', err);
-    res.status(500).json({ error: 'Gagal memindahkan mahasiswa ke kelompok.', detail: err.message });
+    res.status(500).json({ error: 'Gagal memindahkan mahasiswa ke kelompok.' });
   }
 });
 
@@ -1181,7 +1305,7 @@ app.delete('/api/students/:id', requireAdmin, async (req, res) => {
     return res.json({ deleted: true, id });
   } catch (err) {
     console.error('DELETE /api/students/:id error:', err);
-    res.status(500).json({ error: 'Gagal menghapus mahasiswa.', detail: err.message });
+    res.status(500).json({ error: 'Gagal menghapus mahasiswa.' });
   }
 });
 
@@ -1189,7 +1313,7 @@ app.delete('/api/students/:id', requireAdmin, async (req, res) => {
 // GROUPS ROUTES
 // ==========================================
 
-app.get('/api/groups', async (req, res) => {
+app.get('/api/groups', requireAdmin, async (req, res) => {
   try {
     const classId = req.query.class_id ? Number(req.query.class_id) : null;
 
@@ -1215,7 +1339,7 @@ app.get('/api/groups', async (req, res) => {
     return res.json({ groups: data.groups, classes: data.classes });
   } catch (err) {
     console.error('GET /api/groups error:', err);
-    res.status(500).json({ error: 'Gagal memuat daftar kelompok.', detail: err.message });
+    res.status(500).json({ error: 'Gagal memuat daftar kelompok.' });
   }
 });
 
@@ -1310,7 +1434,7 @@ app.post('/api/groups', requireAdmin, async (req, res) => {
       return res.status(409).json({ error: 'Nama kelompok sudah terdaftar di kelas ini.' });
     }
     console.error('POST /api/groups error:', err);
-    res.status(500).json({ error: 'Gagal menambahkan kelompok.', detail: err.message });
+    res.status(500).json({ error: 'Gagal menambahkan kelompok.' });
   }
 });
 
@@ -1475,7 +1599,7 @@ app.patch('/api/groups/:id', requireAdmin, async (req, res) => {
       return res.status(409).json({ error: 'Nama kelompok atau NIM sudah digunakan di kelas ini.' });
     }
     console.error('PATCH /api/groups/:id error:', err);
-    res.status(500).json({ error: 'Gagal memperbarui kelompok.', detail: err.message });
+    res.status(500).json({ error: 'Gagal memperbarui kelompok.' });
   }
 });
 
@@ -1501,7 +1625,7 @@ app.delete('/api/groups/:id', requireAdmin, async (req, res) => {
     return res.json({ deleted: true, id });
   } catch (err) {
     console.error('DELETE /api/groups/:id error:', err);
-    res.status(500).json({ error: 'Gagal menghapus kelompok.', detail: err.message });
+    res.status(500).json({ error: 'Gagal menghapus kelompok.' });
   }
 });
 
@@ -1509,7 +1633,7 @@ app.delete('/api/groups/:id', requireAdmin, async (req, res) => {
 // ASSESSMENTS ROUTES
 // ==========================================
 
-app.get('/api/groups/:id/assessments', async (req, res) => {
+app.get('/api/groups/:id/assessments', requireAdmin, async (req, res) => {
   try {
     const id = Number(req.params.id);
     if (!Number.isInteger(id)) return res.status(400).json({ error: 'ID kelompok tidak valid.' });
@@ -1537,7 +1661,7 @@ app.get('/api/groups/:id/assessments', async (req, res) => {
     return res.json({ assessments: rows });
   } catch (err) {
     console.error('GET /api/groups/:id/assessments error:', err);
-    res.status(500).json({ error: 'Gagal memuat detail penilaian.', detail: err.message });
+    res.status(500).json({ error: 'Gagal memuat detail penilaian.' });
   }
 });
 
@@ -1613,7 +1737,7 @@ app.post('/api/assessments', async (req, res) => {
         )
         RETURNING *
       `;
-      return res.status(201).json({ assessment: inserted[0] });
+      return res.status(201).json({ ok: true });
     }
 
     const demo = getDemoState();
@@ -1682,7 +1806,7 @@ app.post('/api/assessments', async (req, res) => {
       return res.status(400).json({ error: err.message });
     }
     console.error('POST /api/assessments error:', err);
-    res.status(500).json({ error: 'Gagal menyimpan penilaian.', detail: err.message });
+    res.status(500).json({ error: 'Gagal menyimpan penilaian.' });
   }
 });
 
@@ -1704,7 +1828,7 @@ app.delete('/api/assessments/:id', requireAdmin, async (req, res) => {
     return res.json({ deleted: true, id });
   } catch (err) {
     console.error('DELETE /api/assessments/:id error:', err);
-    res.status(500).json({ error: 'Gagal menghapus penilaian.', detail: err.message });
+    res.status(500).json({ error: 'Gagal menghapus penilaian.' });
   }
 });
 

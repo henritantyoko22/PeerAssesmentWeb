@@ -14,14 +14,14 @@ import {
   ArrowLeft,
   User,
 } from 'lucide-vue-next';
-import { api, getAdminToken, setAdminToken, clearAdminToken } from './lib/api';
+import { api } from './lib/api';
 
 const route = useRoute();
 const dbStatus = ref({ loaded: false, neon: false });
 const isAdmin = ref(false);
 const adminUser = ref(null);
 const checkingAdmin = ref(true);
-const usernameInput = ref('admin');
+const usernameInput = ref('');
 const passwordInput = ref('');
 const loginError = ref('');
 const loginLoading = ref(false);
@@ -35,17 +35,13 @@ const adminNavItems = [
 
 async function checkAdmin() {
   checkingAdmin.value = true;
-  if (!getAdminToken()) {
-    isAdmin.value = false;
-    adminUser.value = null;
-    checkingAdmin.value = false;
-    return;
-  }
   try {
     const res = await api.verifyAdmin();
     isAdmin.value = Boolean(res.authenticated);
     adminUser.value = res.user || null;
-    if (!res.authenticated) clearAdminToken();
+    if (res.authenticated) {
+      dbStatus.value = { loaded: true, neon: Boolean(res.neon_configured) };
+    }
   } catch {
     isAdmin.value = false;
     adminUser.value = null;
@@ -59,10 +55,10 @@ async function handleLogin() {
   loginLoading.value = true;
   try {
     const res = await api.adminLogin(usernameInput.value.trim(), passwordInput.value);
-    setAdminToken(res.token);
-    isAdmin.value = true;
+    isAdmin.value = Boolean(res.authenticated);
     adminUser.value = res.user || null;
     passwordInput.value = '';
+    await checkAdmin();
   } catch (err) {
     loginError.value = err.message || 'Username atau password salah.';
   } finally {
@@ -70,10 +66,15 @@ async function handleLogin() {
   }
 }
 
-function handleLogout() {
-  clearAdminToken();
+async function handleLogout() {
+  try {
+    await api.adminLogout();
+  } catch {
+    // ignore
+  }
   isAdmin.value = false;
   adminUser.value = null;
+  dbStatus.value = { loaded: false, neon: false };
 }
 
 provide('adminAuth', {
@@ -84,12 +85,6 @@ provide('adminAuth', {
 });
 
 onMounted(async () => {
-  try {
-    const health = await api.getHealth();
-    dbStatus.value = { loaded: true, neon: Boolean(health.neon_configured) };
-  } catch {
-    dbStatus.value = { loaded: true, neon: false };
-  }
   await checkAdmin();
 });
 </script>
@@ -166,8 +161,9 @@ onMounted(async () => {
                 v-model="usernameInput"
                 type="text"
                 required
+                autofocus
                 autocomplete="username"
-                placeholder="admin"
+                placeholder="Masukkan username..."
                 class="w-full pl-10 pr-4 py-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
               />
             </div>
@@ -183,15 +179,11 @@ onMounted(async () => {
                 v-model="passwordInput"
                 type="password"
                 required
-                autofocus
                 autocomplete="current-password"
-                placeholder="Masukkan password admin..."
+                placeholder="Masukkan password..."
                 class="w-full pl-10 pr-4 py-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
               />
             </div>
-            <p class="text-[11px] text-slate-400 mt-1.5">
-              Default: <code class="bg-slate-100 text-slate-700 px-1.5 py-0.5 rounded font-mono">admin</code> / <code class="bg-slate-100 text-slate-700 px-1.5 py-0.5 rounded font-mono">admin123</code>
-            </p>
           </div>
 
           <div

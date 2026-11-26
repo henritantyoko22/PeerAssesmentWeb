@@ -6,9 +6,14 @@ dotenv.config();
 
 const databaseUrl = (process.env.DATABASE_URL || '').trim();
 export const isNeonConfigured = Boolean(databaseUrl && databaseUrl.startsWith('postgres'));
-export const ADMIN_PASSWORD = (process.env.ADMIN_PASSWORD || 'admin123').trim();
+export const ADMIN_USERNAME = (process.env.ADMIN_USERNAME || '').trim();
+export const ADMIN_PASSWORD = (process.env.ADMIN_PASSWORD || '').trim();
 export const SESSION_SECRET = (
-  process.env.SESSION_SECRET || `${ADMIN_PASSWORD}:peerscore-jwt-secret`
+  process.env.SESSION_SECRET ||
+  crypto
+    .createHash('sha256')
+    .update(`${databaseUrl || 'local'}:${ADMIN_PASSWORD || 'peerscore-ephemeral'}`)
+    .digest('hex')
 ).trim();
 
 export const sql = isNeonConfigured ? neon(databaseUrl) : null;
@@ -79,12 +84,13 @@ export async function ensureNeonTables() {
     )
   `;
 
-  // Seed admin default jika tabel masih kosong
+  // Seed admin awal HANYA jika tabel masih kosong DAN ADMIN_PASSWORD diisi di environment variable
   const existingAdmins = await sql`SELECT id FROM admin_users LIMIT 1`;
-  if (existingAdmins.length === 0) {
+  if (existingAdmins.length === 0 && ADMIN_PASSWORD) {
+    const seedUsername = ADMIN_USERNAME || 'admin';
     await sql`
       INSERT INTO admin_users (username, full_name, password_hash)
-      VALUES ('admin', 'Dosen Admin', ${hashPassword(ADMIN_PASSWORD)})
+      VALUES (${seedUsername}, 'Dosen Admin', ${hashPassword(ADMIN_PASSWORD)})
       ON CONFLICT (username) DO NOTHING
     `;
   }
