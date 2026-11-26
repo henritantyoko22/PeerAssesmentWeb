@@ -22,6 +22,25 @@ const PORT = Number(process.env.PORT || 3001);
 app.use(cors());
 app.use(express.json({ limit: '5mb' }));
 
+// Lazy init tabel Neon (penting untuk Vercel Serverless cold start)
+let dbInitPromise = null;
+app.use('/api', async (_req, res, next) => {
+  if (!isNeonConfigured) return next();
+  try {
+    if (!dbInitPromise) {
+      dbInitPromise = ensureNeonTables().catch((err) => {
+        dbInitPromise = null;
+        throw err;
+      });
+    }
+    await dbInitPromise;
+    next();
+  } catch (err) {
+    console.error('Neon init error:', err);
+    res.status(500).json({ error: 'Gagal menghubungkan ke database Neon.', detail: err.message });
+  }
+});
+
 // ==========================================
 // HELPERS & MIDDLEWARE
 // ==========================================
@@ -1403,32 +1422,36 @@ app.delete('/api/assessments/:id', requireAdmin, async (req, res) => {
   }
 });
 
-// Serve static Vue build in production
-const distDir = path.resolve(__dirname, '../dist');
-app.use(express.static(distDir));
-app.get('*', (req, res, next) => {
-  if (req.path.startsWith('/api')) return next();
-  res.sendFile(path.join(distDir, 'index.html'), (err) => {
-    if (err) res.status(404).send('Frontend belum di-build. Jalankan `npm run dev` atau `npm run build`.');
+// Serve static Vue build when running locally via `npm start`
+if (!process.env.VERCEL) {
+  const distDir = path.resolve(__dirname, '../dist');
+  app.use(express.static(distDir));
+  app.get('*', (req, res, next) => {
+    if (req.path.startsWith('/api')) return next();
+    res.sendFile(path.join(distDir, 'index.html'), (err) => {
+      if (err) res.status(404).send('Frontend belum di-build. Jalankan `npm run dev` atau `npm run build`.');
+    });
   });
-});
 
-async function start() {
-  if (isNeonConfigured) {
-    try {
-      await ensureNeonTables();
-      console.log('✅ Terhubung ke Neon Console (PostgreSQL) & tabel siap digunakan.');
-    } catch (err) {
-      console.error('❌ Gagal terhubung ke Neon PostgreSQL:', err.message);
-      process.exit(1);
+  async function start() {
+    if (isNeonConfigured) {
+      try {
+        await ensureNeonTables();
+        console.log('✅ Terhubung ke Neon Console (PostgreSQL) & tabel siap digunakan.');
+      } catch (err) {
+        console.error('❌ Gagal terhubung ke Neon PostgreSQL:', err.message);
+        process.exit(1);
+      }
+    } else {
+      console.log('ℹ️  DATABASE_URL belum diatur di .env — berjalan dalam Mode Demo (in-memory).');
     }
-  } else {
-    console.log('ℹ️  DATABASE_URL belum diatur di .env — berjalan dalam Mode Demo (in-memory).');
+
+    app.listen(PORT, () => {
+      console.log(`🚀 Peer Assessment API berjalan di http://localhost:${PORT}`);
+    });
   }
 
-  app.listen(PORT, () => {
-    console.log(`🚀 Peer Assessment API berjalan di http://localhost:${PORT}`);
-  });
+  start();
 }
 
-start();
+export default app;
