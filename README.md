@@ -1,4 +1,4 @@
-# PeerScore — Web Peer Assessment Kelompok (Vue.js + Neon Console)
+# PeerAssessment — Web Peer Assessment Kelompok (Vue.js + Neon Console)
 
 Aplikasi web untuk melakukan **Peer Assessment** saat presentasi kelompok. Ketika 1 kelompok maju presentasi, semua teman sekelas dapat memberikan nilai secara individu, dan halaman **Dashboard** langsung menampilkan kelompok dengan **nilai tertinggi**, **nilai terendah**, peringkat lengkap, grafik perbandingan, serta rincian komentar penilai.
 

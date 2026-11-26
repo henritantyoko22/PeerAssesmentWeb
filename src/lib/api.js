@@ -57,6 +57,12 @@ export const api = {
   // Mahasiswa
   getStudents: (classId = '') =>
     request(classId ? `/students?class_id=${encodeURIComponent(classId)}` : '/students'),
+  assignStudentGroup: (studentId, groupId) =>
+    request(`/students/${studentId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ group_id: groupId }),
+    }),
+  deleteStudent: (studentId) => request(`/students/${studentId}`, { method: 'DELETE' }),
 
   // Kelompok
   getGroups: (classId = '') =>

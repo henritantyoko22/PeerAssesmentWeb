@@ -67,56 +67,77 @@ function normalizeImportPayload(body) {
     }
 
     const groupMap = new Map();
+    const unassignedStudents = [];
 
     // Format 1: { class_name, groups: [ { name, topic, members: [{ nim, name }] } ] }
     if (Array.isArray(item.groups)) {
       for (const g of item.groups) {
         const gName = String(g.name || g.kelompok || '').trim();
         if (!gName) throw new Error(`Ada kelompok tanpa "name" di kelas ${className}.`);
+        const isNoGroup = ['no group', 'tanpa kelompok', 'belum ada kelompok', '-'].includes(
+          gName.toLowerCase()
+        );
         const gTopic = String(g.topic || g.topik || `Presentasi ${gName}`).trim();
         const key = gName.toLowerCase();
 
-        if (!groupMap.has(key)) {
+        if (!isNoGroup && !groupMap.has(key)) {
           groupMap.set(key, { name: gName, topic: gTopic, members: [] });
         }
-        const target = groupMap.get(key);
+        const targetList = isNoGroup ? unassignedStudents : groupMap.get(key).members;
         if (Array.isArray(g.members)) {
           for (const m of g.members) {
             if (typeof m === 'string') {
               const sName = m.trim();
-              if (sName) target.members.push({ nim: sName.toLowerCase().replace(/\s+/g, '-'), name: sName });
+              if (sName) targetList.push({ nim: sName.toLowerCase().replace(/\s+/g, '-'), name: sName });
             } else if (m && typeof m === 'object') {
               const sName = String(m.name || m.nama || '').trim();
               const sNim = String(m.nim || m.id || '').trim() || sName.toLowerCase().replace(/\s+/g, '-');
-              if (sName) target.members.push({ nim: sNim, name: sName });
+              if (sName) targetList.push({ nim: sNim, name: sName });
             }
           }
         }
       }
     }
 
-    // Format 2: { class_name, students: [ { nim, name, group, topic? } ] }
+    // Format 2: { class_name, students: [ { nim, name, group?, topic? } ] }
     if (Array.isArray(item.students)) {
       for (const s of item.students) {
         const sName = String(s.name || s.nama || '').trim();
         const sNim = String(s.nim || s.id || '').trim() || sName.toLowerCase().replace(/\s+/g, '-');
         const gName = String(s.group || s.kelompok || '').trim();
-        const gTopic = String(s.topic || s.topik || `Presentasi ${gName}`).trim();
+        const isNoGroup =
+          !gName ||
+          ['no group', 'tanpa kelompok', 'belum ada kelompok', '-'].includes(gName.toLowerCase());
 
-        if (!sName || !gName) {
-          throw new Error(`Setiap mahasiswa di array "students" wajib memiliki "name" dan "group".`);
+        if (!sName) {
+          throw new Error(`Setiap mahasiswa di array "students" wajib memiliki "name".`);
         }
 
-        const key = gName.toLowerCase();
-        if (!groupMap.has(key)) {
-          groupMap.set(key, { name: gName, topic: gTopic, members: [] });
+        if (isNoGroup) {
+          unassignedStudents.push({ nim: sNim, name: sName });
+        } else {
+          const gTopic = String(s.topic || s.topik || `Presentasi ${gName}`).trim();
+          const key = gName.toLowerCase();
+          if (!groupMap.has(key)) {
+            groupMap.set(key, { name: gName, topic: gTopic, members: [] });
+          }
+          groupMap.get(key).members.push({ nim: sNim, name: sName });
         }
-        groupMap.get(key).members.push({ nim: sNim, name: sName });
+      }
+    }
+
+    // Format opsional: unassigned_students: [{ nim, name }]
+    if (Array.isArray(item.unassigned_students)) {
+      for (const m of item.unassigned_students) {
+        const sName = String(m?.name || m?.nama || (typeof m === 'string' ? m : '')).trim();
+        const sNim =
+          String(m?.nim || m?.id || '').trim() || sName.toLowerCase().replace(/\s+/g, '-');
+        if (sName) unassignedStudents.push({ nim: sNim, name: sName });
       }
     }
 
     const groups = Array.from(groupMap.values());
-    if (groups.length === 0) {
+    if (groups.length === 0 && unassignedStudents.length === 0) {
       throw new Error(`Kelas "${className}" belum memiliki data "groups" atau "students".`);
     }
 
@@ -124,6 +145,7 @@ function normalizeImportPayload(body) {
       class_name: className,
       description,
       groups,
+      unassigned_students: unassignedStudents,
     });
   }
 
@@ -579,6 +601,27 @@ app.post('/api/import/json', requireAdmin, async (req, res) => {
             studentsProcessed++;
           }
         }
+
+        // Import mahasiswa tanpa kelompok (No Group -> group_id = NULL)
+        for (const st of cls.unassigned_students || []) {
+          const existingSt = await sql`
+            SELECT * FROM students
+            WHERE class_id = ${classRow.id} AND LOWER(TRIM(nim)) = LOWER(TRIM(${st.nim}))
+          `;
+          if (existingSt.length > 0) {
+            await sql`
+              UPDATE students
+              SET name = ${st.name}, group_id = NULL
+              WHERE id = ${existingSt[0].id}
+            `;
+          } else {
+            await sql`
+              INSERT INTO students (class_id, group_id, nim, name)
+              VALUES (${classRow.id}, NULL, ${st.nim}, ${st.name})
+            `;
+          }
+          studentsProcessed++;
+        }
       }
     } else {
       const demo = getDemoState();
@@ -645,6 +688,27 @@ app.post('/api/import/json', requireAdmin, async (req, res) => {
             studentsProcessed++;
           }
         }
+
+        for (const st of cls.unassigned_students || []) {
+          let studentRow = demo.students.find(
+            (s) =>
+              s.class_id === classRow.id &&
+              s.nim.trim().toLowerCase() === st.nim.toLowerCase()
+          );
+          if (!studentRow) {
+            demo.students.push({
+              id: demo.nextStudentId++,
+              class_id: classRow.id,
+              group_id: null,
+              nim: st.nim,
+              name: st.name,
+            });
+          } else {
+            studentRow.name = st.name;
+            studentRow.group_id = null;
+          }
+          studentsProcessed++;
+        }
       }
     }
 
@@ -705,6 +769,117 @@ app.get('/api/students', async (req, res) => {
   }
 });
 
+// Assign / pindahkan mahasiswa (termasuk yang No Group) ke kelompok tertentu
+app.patch('/api/students/:id', requireAdmin, async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) return res.status(400).json({ error: 'ID mahasiswa tidak valid.' });
+
+    const nextGroupId =
+      req.body.group_id === null || req.body.group_id === '' || req.body.group_id === undefined
+        ? null
+        : Number(req.body.group_id);
+
+    if (isNeonConfigured) {
+      const existing = await sql`SELECT * FROM students WHERE id = ${id}`;
+      if (existing.length === 0) return res.status(404).json({ error: 'Mahasiswa tidak ditemukan.' });
+      const student = existing[0];
+      const oldGroupId = student.group_id ? Number(student.group_id) : null;
+
+      if (nextGroupId !== null) {
+        const grp = await sql`SELECT id, class_id FROM groups WHERE id = ${nextGroupId}`;
+        if (grp.length === 0) return res.status(404).json({ error: 'Kelompok tujuan tidak ditemukan.' });
+        if (Number(grp[0].class_id) !== Number(student.class_id)) {
+          return res.status(400).json({ error: 'Kelompok tujuan harus berada di kelas yang sama.' });
+        }
+      }
+
+      const updated = await sql`
+        UPDATE students
+        SET group_id = ${nextGroupId}
+        WHERE id = ${id}
+        RETURNING *
+      `;
+
+      // Sinkronkan ringkasan teks `members` pada kelompok lama & baru
+      for (const gid of [oldGroupId, nextGroupId].filter((x) => x !== null)) {
+        const mems = await sql`SELECT name FROM students WHERE group_id = ${gid} ORDER BY name ASC`;
+        const membersText = mems.map((m) => m.name).join(', ');
+        await sql`UPDATE groups SET members = ${membersText} WHERE id = ${gid}`;
+      }
+
+      return res.json({ student: updated[0] });
+    }
+
+    const demo = getDemoState();
+    const student = demo.students.find((s) => s.id === id);
+    if (!student) return res.status(404).json({ error: 'Mahasiswa tidak ditemukan.' });
+
+    const oldGroupId = student.group_id;
+    if (nextGroupId !== null) {
+      const grp = demo.groups.find((g) => g.id === nextGroupId);
+      if (!grp) return res.status(404).json({ error: 'Kelompok tujuan tidak ditemukan.' });
+      if (Number(grp.class_id) !== Number(student.class_id)) {
+        return res.status(400).json({ error: 'Kelompok tujuan harus berada di kelas yang sama.' });
+      }
+    }
+
+    student.group_id = nextGroupId;
+    for (const gid of [oldGroupId, nextGroupId].filter((x) => x !== null)) {
+      const grp = demo.groups.find((g) => g.id === gid);
+      if (grp) {
+        grp.members = demo.students
+          .filter((s) => s.group_id === gid)
+          .map((s) => s.name)
+          .join(', ');
+      }
+    }
+
+    return res.json({ student });
+  } catch (err) {
+    console.error('PATCH /api/students/:id error:', err);
+    res.status(500).json({ error: 'Gagal memindahkan mahasiswa ke kelompok.', detail: err.message });
+  }
+});
+
+app.delete('/api/students/:id', requireAdmin, async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) return res.status(400).json({ error: 'ID mahasiswa tidak valid.' });
+
+    if (isNeonConfigured) {
+      const existing = await sql`SELECT group_id FROM students WHERE id = ${id}`;
+      if (existing.length === 0) return res.status(404).json({ error: 'Mahasiswa tidak ditemukan.' });
+      const oldGroupId = existing[0].group_id ? Number(existing[0].group_id) : null;
+      await sql`DELETE FROM students WHERE id = ${id}`;
+      if (oldGroupId) {
+        const mems = await sql`SELECT name FROM students WHERE group_id = ${oldGroupId} ORDER BY name ASC`;
+        await sql`UPDATE groups SET members = ${mems.map((m) => m.name).join(', ')} WHERE id = ${oldGroupId}`;
+      }
+      return res.json({ deleted: true, id });
+    }
+
+    const demo = getDemoState();
+    const idx = demo.students.findIndex((s) => s.id === id);
+    if (idx === -1) return res.status(404).json({ error: 'Mahasiswa tidak ditemukan.' });
+    const oldGroupId = demo.students[idx].group_id;
+    demo.students.splice(idx, 1);
+    if (oldGroupId) {
+      const grp = demo.groups.find((g) => g.id === oldGroupId);
+      if (grp) {
+        grp.members = demo.students
+          .filter((s) => s.group_id === oldGroupId)
+          .map((s) => s.name)
+          .join(', ');
+      }
+    }
+    return res.json({ deleted: true, id });
+  } catch (err) {
+    console.error('DELETE /api/students/:id error:', err);
+    res.status(500).json({ error: 'Gagal menghapus mahasiswa.', detail: err.message });
+  }
+});
+
 // ==========================================
 // GROUPS ROUTES
 // ==========================================
@@ -745,6 +920,9 @@ app.post('/api/groups', requireAdmin, async (req, res) => {
     const name = String(req.body.name || '').trim();
     const topic = String(req.body.topic || '').trim();
     const members = String(req.body.members || '').trim();
+    const studentIds = Array.isArray(req.body.student_ids)
+      ? req.body.student_ids.map(Number).filter(Number.isInteger)
+      : [];
     const status = ['waiting', 'presenting', 'done'].includes(req.body.status)
       ? req.body.status
       : 'waiting';
@@ -765,7 +943,25 @@ app.post('/api/groups', requireAdmin, async (req, res) => {
         VALUES (${class_id}, ${name}, ${topic}, ${members}, ${status})
         RETURNING *
       `;
-      return res.status(201).json({ group: rows[0] });
+      const created = rows[0];
+
+      if (studentIds.length > 0) {
+        for (const sid of studentIds) {
+          await sql`
+            UPDATE students
+            SET group_id = ${created.id}
+            WHERE id = ${sid} AND class_id = ${class_id}
+          `;
+        }
+        const mems = await sql`
+          SELECT name FROM students WHERE group_id = ${created.id} ORDER BY name ASC
+        `;
+        const membersText = mems.map((m) => m.name).join(', ');
+        await sql`UPDATE groups SET members = ${membersText} WHERE id = ${created.id}`;
+        created.members = membersText;
+      }
+
+      return res.status(201).json({ group: created });
     }
 
     const demo = getDemoState();
@@ -790,6 +986,19 @@ app.post('/api/groups', requireAdmin, async (req, res) => {
       created_at: new Date().toISOString(),
     };
     demo.groups.push(newGroup);
+
+    if (studentIds.length > 0) {
+      demo.students.forEach((s) => {
+        if (studentIds.includes(s.id) && s.class_id === class_id) {
+          s.group_id = newGroup.id;
+        }
+      });
+      newGroup.members = demo.students
+        .filter((s) => s.group_id === newGroup.id)
+        .map((s) => s.name)
+        .join(', ');
+    }
+
     return res.status(201).json({ group: newGroup });
   } catch (err) {
     if (err.code === '23505') {

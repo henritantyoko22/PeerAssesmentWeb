@@ -102,7 +102,7 @@ onMounted(async () => {
           </div>
           <div>
             <span class="font-extrabold text-base sm:text-lg tracking-tight text-slate-900">
-              PeerScore Mahasiswa
+              Peer Assessment Mahasiswa
             </span>
             <p class="text-[11px] text-slate-500 leading-none">
               Form Penilaian Presentasi Kelompok
@@ -118,7 +118,7 @@ onMounted(async () => {
 
     <footer class="border-t border-slate-200/70 bg-white/70 py-4 mt-8">
       <div class="max-w-4xl mx-auto px-4 sm:px-6 text-center text-xs text-slate-500">
-        <span>PeerScore — Form Penilaian Presentasi Kelompok</span>
+        <span>PeerAssessment — Form Penilaian Presentasi Kelompok</span>
       </div>
     </footer>
   </div>
@@ -271,7 +271,7 @@ onMounted(async () => {
 
       <footer class="border-t border-slate-200 bg-white py-4 mt-8">
         <div class="max-w-7xl mx-auto px-4 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
-          <span>PeerScore Portal Dosen (Admin) — Vue.js 3 + Neon Console PostgreSQL</span>
+          <span>PeerAssessment Portal Dosen (Admin) — Vue.js 3 + Neon Console PostgreSQL</span>
           <RouterLink to="/" class="text-indigo-600 font-semibold hover:underline">
             Buka Halaman Penilaian Mahasiswa →
           </RouterLink>

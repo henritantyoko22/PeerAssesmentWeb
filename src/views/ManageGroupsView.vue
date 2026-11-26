@@ -17,6 +17,8 @@ import {
   Save,
   Search,
   UserPlus,
+  GripVertical,
+  FolderPlus,
 } from 'lucide-vue-next';
 import { api } from '../lib/api';
 
@@ -25,6 +27,9 @@ const adminAuth = inject('adminAuth');
 const activeTab = ref('manage'); // 'import' | 'manage'
 const classes = ref([]);
 const groups = ref([]);
+const allStudents = ref([]);
+const assignTarget = ref({}); // { [studentId]: groupId }
+const assigningId = ref(null);
 const selectedClassId = ref('');
 const groupSearch = ref('');
 const loading = ref(true);
@@ -45,6 +50,22 @@ const editForm = ref({
 });
 const savingEdit = ref(false);
 const editError = ref('');
+
+// Drag & Drop state (No Group -> Existing Group / Create New Group)
+const draggedStudent = ref(null);
+const dragOverGroupId = ref(null);
+const dragOverCreateZone = ref(false);
+
+// Modal Create New Group (dibuka otomatis saat drop mahasiswa ke Dropzone "Buat Kelompok Baru")
+const showCreateGroupModal = ref(false);
+const createGroupForm = ref({
+  class_id: '',
+  name: '',
+  topic: '',
+  students: [],
+});
+const creatingGroup = ref(false);
+const createGroupError = ref('');
 
 const sampleJsonObject = {
   class_name: 'IF-A 2026',
@@ -70,6 +91,38 @@ const sampleJsonObject = {
     },
   ],
 };
+
+const unassignedStudents = computed(() =>
+  allStudents.value.filter((s) => !s.group_id)
+);
+
+const unassignedForEditingClass = computed(() => {
+  if (!editingGroup.value) return [];
+  const alreadyInForm = new Set(
+    editForm.value.students.map((s) => Number(s.id)).filter(Boolean)
+  );
+  return allStudents.value.filter(
+    (s) =>
+      !s.group_id &&
+      Number(s.class_id) === Number(editingGroup.value.class_id) &&
+      !alreadyInForm.has(Number(s.id))
+  );
+});
+
+const unassignedForCreatingClass = computed(() => {
+  if (!createGroupForm.value.class_id) return [];
+  const picked = new Set(createGroupForm.value.students.map((s) => Number(s.id)));
+  return allStudents.value.filter(
+    (s) =>
+      !s.group_id &&
+      Number(s.class_id) === Number(createGroupForm.value.class_id) &&
+      !picked.has(Number(s.id))
+  );
+});
+
+function groupsForClass(classId) {
+  return groups.value.filter((g) => Number(g.class_id) === Number(classId));
+}
 
 const filteredGroups = computed(() => {
   const q = groupSearch.value.trim().toLowerCase();
@@ -127,9 +180,13 @@ async function loadData() {
   loading.value = true;
   error.value = '';
   try {
-    const res = await api.getGroups(selectedClassId.value);
+    const [res, stuRes] = await Promise.all([
+      api.getGroups(selectedClassId.value),
+      api.getStudents(selectedClassId.value),
+    ]);
     classes.value = res.classes || [];
     groups.value = res.groups || [];
+    allStudents.value = stuRes.students || [];
     if (classes.value.length === 0) {
       activeTab.value = 'import';
     }
@@ -137,6 +194,188 @@ async function loadData() {
     error.value = err.message || 'Gagal memuat data.';
   } finally {
     loading.value = false;
+  }
+}
+
+async function handleAssignStudent(student) {
+  const targetGroupId = Number(assignTarget.value[student.id]);
+  if (!targetGroupId) {
+    error.value = `Pilih kelompok tujuan terlebih dahulu untuk ${student.name}.`;
+    return;
+  }
+  error.value = '';
+  success.value = '';
+  assigningId.value = student.id;
+  try {
+    await api.assignStudentGroup(student.id, targetGroupId);
+    const targetGrp = groups.value.find((g) => g.id === targetGroupId);
+    success.value = `${student.name} (${student.nim}) berhasil dimasukkan ke ${targetGrp?.name || 'kelompok tujuan'}.`;
+    delete assignTarget.value[student.id];
+    await loadData();
+  } catch (err) {
+    error.value = err.message || 'Gagal memasukkan mahasiswa ke kelompok.';
+  } finally {
+    assigningId.value = null;
+  }
+}
+
+async function handleDeleteStudent(student) {
+  if (!confirm(`Hapus mahasiswa "${student.name}" (${student.nim}) dari daftar?`)) return;
+  try {
+    await api.deleteStudent(student.id);
+    success.value = `Mahasiswa ${student.name} berhasil dihapus.`;
+    await loadData();
+  } catch (err) {
+    error.value = err.message;
+  }
+}
+
+function pullUnassignedIntoEdit(student) {
+  editForm.value.students.push({
+    id: student.id,
+    nim: student.nim || '',
+    name: student.name || '',
+  });
+}
+
+// ==========================================
+// DRAG & DROP HANDLERS
+// ==========================================
+
+function onStudentDragStart(event, student) {
+  draggedStudent.value = student;
+  event.dataTransfer.effectAllowed = 'move';
+  event.dataTransfer.setData('text/plain', String(student.id));
+}
+
+function onStudentDragEnd() {
+  draggedStudent.value = null;
+  dragOverGroupId.value = null;
+  dragOverCreateZone.value = false;
+}
+
+function onGroupDragOver(event, group) {
+  if (!draggedStudent.value) return;
+  if (Number(draggedStudent.value.class_id) !== Number(group.class_id)) return;
+  event.preventDefault();
+  event.dataTransfer.dropEffect = 'move';
+  dragOverGroupId.value = group.id;
+}
+
+function onGroupDragLeave(group) {
+  if (dragOverGroupId.value === group.id) {
+    dragOverGroupId.value = null;
+  }
+}
+
+async function onGroupDrop(event, group) {
+  event.preventDefault();
+  const st = draggedStudent.value;
+  dragOverGroupId.value = null;
+  draggedStudent.value = null;
+
+  if (!st) return;
+  if (Number(st.class_id) !== Number(group.class_id)) {
+    error.value = `${st.name} berada di kelas ${st.class_name}, tidak bisa dimasukkan ke ${group.name} (${group.class_name}).`;
+    return;
+  }
+
+  error.value = '';
+  success.value = '';
+  assigningId.value = st.id;
+  try {
+    await api.assignStudentGroup(st.id, group.id);
+    success.value = `${st.name} (${st.nim}) berhasil dipindahkan ke ${group.name} lewat drag & drop!`;
+    await loadData();
+  } catch (err) {
+    error.value = err.message || 'Gagal memindahkan mahasiswa.';
+  } finally {
+    assigningId.value = null;
+  }
+}
+
+function onCreateZoneDragOver(event) {
+  if (!draggedStudent.value) return;
+  event.preventDefault();
+  event.dataTransfer.dropEffect = 'move';
+  dragOverCreateZone.value = true;
+}
+
+function onCreateZoneDragLeave() {
+  dragOverCreateZone.value = false;
+}
+
+function openCreateGroupModal(initialStudent = null) {
+  createGroupError.value = '';
+  const targetClassId =
+    initialStudent?.class_id ||
+    selectedClassId.value ||
+    classes.value[0]?.id ||
+    '';
+
+  const existingInClass = groups.value.filter(
+    (g) => Number(g.class_id) === Number(targetClassId)
+  );
+  const nextNum = existingInClass.length + 1;
+
+  createGroupForm.value = {
+    class_id: targetClassId,
+    name: `Kelompok ${nextNum}`,
+    topic: `Presentasi Kelompok ${nextNum}`,
+    students: initialStudent ? [initialStudent] : [],
+  };
+  showCreateGroupModal.value = true;
+}
+
+function onCreateZoneDrop(event) {
+  event.preventDefault();
+  const st = draggedStudent.value;
+  dragOverCreateZone.value = false;
+  draggedStudent.value = null;
+  if (st) {
+    openCreateGroupModal(st);
+  }
+}
+
+function closeCreateGroupModal() {
+  showCreateGroupModal.value = false;
+  createGroupError.value = '';
+}
+
+function addStudentToCreateModal(st) {
+  createGroupForm.value.students.push(st);
+}
+
+function removeStudentFromCreateModal(idx) {
+  createGroupForm.value.students.splice(idx, 1);
+}
+
+async function handleSaveCreateGroup() {
+  createGroupError.value = '';
+  if (!createGroupForm.value.class_id) {
+    createGroupError.value = 'Pilih kelas terlebih dahulu.';
+    return;
+  }
+  if (!createGroupForm.value.name.trim() || !createGroupForm.value.topic.trim()) {
+    createGroupError.value = 'Nama kelompok dan topik presentasi wajib diisi.';
+    return;
+  }
+
+  creatingGroup.value = true;
+  try {
+    await api.createGroup({
+      class_id: Number(createGroupForm.value.class_id),
+      name: createGroupForm.value.name.trim(),
+      topic: createGroupForm.value.topic.trim(),
+      student_ids: createGroupForm.value.students.map((s) => s.id),
+    });
+    success.value = `${createGroupForm.value.name.trim()} berhasil dibuat dengan ${createGroupForm.value.students.length} anggota!`;
+    closeCreateGroupModal();
+    await loadData();
+  } catch (err) {
+    createGroupError.value = err.message || 'Gagal membuat kelompok baru.';
+  } finally {
+    creatingGroup.value = false;
   }
 }
 
@@ -552,6 +791,83 @@ onMounted(loadData);
         </div>
       </div>
 
+      <!-- Mahasiswa Belum Punya Kelompok (No Group) -->
+      <div
+        v-if="unassignedStudents.length > 0"
+        class="bg-amber-50/70 rounded-2xl border border-amber-200 p-5 space-y-3"
+      >
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 class="font-extrabold text-amber-950 text-sm sm:text-base flex items-center gap-2">
+              <span>Mahasiswa Belum Punya Kelompok (No Group)</span>
+              <span class="px-2 py-0.5 rounded-full bg-amber-200 text-amber-900 text-xs font-bold">
+                {{ unassignedStudents.length }}
+              </span>
+            </h2>
+            <p class="text-xs text-amber-800 mt-0.5">
+              <strong>Tarik (drag & drop)</strong> kartu mahasiswa langsung ke kartu kelompok di bawah atau ke kotak <strong>+ Buat Kelompok Baru</strong>, atau pilih kelompok lewat dropdown.
+            </p>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+          <div
+            v-for="st in unassignedStudents"
+            :key="st.id"
+            draggable="true"
+            @dragstart="onStudentDragStart($event, st)"
+            @dragend="onStudentDragEnd"
+            class="bg-white rounded-xl border border-amber-200/80 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 cursor-grab active:cursor-grabbing hover:border-indigo-300 hover:shadow-xs transition"
+            :class="draggedStudent?.id === st.id ? 'opacity-50 ring-2 ring-indigo-300' : ''"
+          >
+            <div class="flex items-center gap-2 min-w-0">
+              <GripVertical class="w-4 h-4 text-slate-300 shrink-0" />
+              <div class="min-w-0">
+                <div class="flex items-center gap-1.5">
+                  <span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-bold shrink-0">
+                    {{ st.class_name }}
+                  </span>
+                  <span class="font-bold text-slate-900 text-sm truncate">{{ st.name }}</span>
+                </div>
+                <div class="text-xs text-slate-500 font-mono mt-0.5">{{ st.nim }}</div>
+              </div>
+            </div>
+
+            <div class="flex items-center gap-1.5 shrink-0">
+              <select
+                v-model="assignTarget[st.id]"
+                class="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 max-w-[160px]"
+              >
+                <option value="">— Pilih Kelompok —</option>
+                <option
+                  v-for="g in groupsForClass(st.class_id)"
+                  :key="g.id"
+                  :value="g.id"
+                >
+                  {{ g.name }}
+                </option>
+              </select>
+              <button
+                type="button"
+                :disabled="!assignTarget[st.id] || assigningId === st.id"
+                @click="handleAssignStudent(st)"
+                class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white text-xs font-bold transition cursor-pointer"
+              >
+                {{ assigningId === st.id ? '...' : 'Masukkan' }}
+              </button>
+              <button
+                type="button"
+                @click="handleDeleteStudent(st)"
+                class="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                title="Hapus mahasiswa"
+              >
+                <Trash2 class="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
       <!-- Bar Pencarian Kelompok / Anggota -->
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div class="relative flex-1 max-w-md">
@@ -568,6 +884,42 @@ onMounted(loadData);
         </span>
       </div>
 
+      <!-- Dropzone Buat Kelompok Baru (muncul saat ada kelas / drag mahasiswa) -->
+      <div
+        v-if="classes.length > 0 && (unassignedStudents.length > 0 || draggedStudent)"
+        @dragover="onCreateZoneDragOver"
+        @dragleave="onCreateZoneDragLeave"
+        @drop="onCreateZoneDrop"
+        @click="openCreateGroupModal()"
+        class="rounded-2xl border-2 border-dashed p-5 text-center transition cursor-pointer flex flex-col sm:flex-row items-center justify-center gap-3"
+        :class="
+          dragOverCreateZone
+            ? 'border-emerald-500 bg-emerald-50 text-emerald-800 scale-[1.01] shadow-sm'
+            : draggedStudent
+              ? 'border-indigo-400 bg-indigo-50/50 text-indigo-800'
+              : 'border-slate-300 bg-white/70 hover:border-indigo-400 hover:bg-indigo-50/30 text-slate-600'
+        "
+      >
+        <div
+          class="w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
+          :class="dragOverCreateZone ? 'bg-emerald-500 text-white' : 'bg-indigo-100 text-indigo-600'"
+        >
+          <FolderPlus class="w-5 h-5" />
+        </div>
+        <div class="text-left">
+          <div class="font-extrabold text-sm">
+            {{
+              dragOverCreateZone
+                ? `Lepaskan untuk membuat kelompok baru bersama ${draggedStudent?.name}`
+                : 'Tarik Mahasiswa "No Group" ke Sini untuk Buat Kelompok Baru'
+            }}
+          </div>
+          <p class="text-xs opacity-75">
+            Atau klik kotak ini untuk langsung membuat kelompok baru dari mahasiswa yang belum punya kelompok.
+          </p>
+        </div>
+      </div>
+
       <!-- Daftar Kelompok Full-Width (2 Kolom di Desktop) -->
       <div v-if="loading" class="bg-white rounded-2xl border border-slate-200/80 p-10 text-center text-sm text-slate-400">
         Memuat daftar kelompok...
@@ -582,13 +934,26 @@ onMounted(loadData);
         <div
           v-for="g in filteredGroups"
           :key="g.id"
-          class="bg-white rounded-2xl border p-5 shadow-xs transition flex flex-col justify-between gap-4"
+          @dragover="onGroupDragOver($event, g)"
+          @dragleave="onGroupDragLeave(g)"
+          @drop="onGroupDrop($event, g)"
+          class="bg-white rounded-2xl border-2 p-5 shadow-xs transition flex flex-col justify-between gap-4"
           :class="
-            g.status === 'presenting'
-              ? 'border-indigo-500 ring-2 ring-indigo-100'
-              : 'border-slate-200/80'
+            dragOverGroupId === g.id
+              ? 'border-emerald-500 bg-emerald-50/60 ring-2 ring-emerald-200 scale-[1.01]'
+              : draggedStudent && Number(draggedStudent.class_id) === Number(g.class_id)
+                ? 'border-dashed border-indigo-300'
+                : g.status === 'presenting'
+                  ? 'border-indigo-500 ring-2 ring-indigo-100'
+                  : 'border-slate-200/80'
           "
         >
+          <div
+            v-if="dragOverGroupId === g.id"
+            class="px-3 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-bold text-center"
+          >
+            Lepaskan untuk memasukkan {{ draggedStudent?.name }} ke {{ g.name }}
+          </div>
           <div class="space-y-2">
             <div class="flex items-start justify-between gap-2">
               <div class="flex items-center flex-wrap gap-2">
@@ -785,6 +1150,29 @@ onMounted(loadData);
               </button>
             </div>
 
+            <!-- Tarik cepat mahasiswa yang belum punya kelompok (No Group) di kelas yang sama -->
+            <div
+              v-if="unassignedForEditingClass.length > 0"
+              class="p-3 rounded-xl bg-amber-50 border border-amber-200 space-y-2"
+            >
+              <p class="text-[11px] font-bold text-amber-900">
+                Masukkan dari Mahasiswa Belum Punya Kelompok (klik untuk menambahkan):
+              </p>
+              <div class="flex flex-wrap gap-1.5">
+                <button
+                  v-for="u in unassignedForEditingClass"
+                  :key="u.id"
+                  type="button"
+                  @click="pullUnassignedIntoEdit(u)"
+                  class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white hover:bg-indigo-50 border border-amber-300 hover:border-indigo-400 text-[11px] font-semibold text-slate-800 transition cursor-pointer"
+                >
+                  <Plus class="w-3 h-3 text-indigo-600" />
+                  <span>{{ u.name }}</span>
+                  <span class="text-slate-400 font-mono">({{ u.nim }})</span>
+                </button>
+              </div>
+            </div>
+
             <div v-if="editForm.students.length === 0" class="text-xs text-slate-400 text-center py-4 bg-slate-50 rounded-xl border border-dashed border-slate-200">
               Belum ada anggota. Klik <strong>Tambah Anggota</strong> untuk menambahkan mahasiswa.
             </div>
@@ -836,6 +1224,150 @@ onMounted(loadData);
             >
               <Save class="w-4 h-4" />
               <span>{{ savingEdit ? 'Menyimpan...' : 'Simpan Perubahan' }}</span>
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- =================================================== -->
+    <!-- MODAL BUAT KELOMPOK BARU (DARI DRAG & DROP)         -->
+    <!-- =================================================== -->
+    <div
+      v-if="showCreateGroupModal"
+      class="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
+      @click.self="closeCreateGroupModal"
+    >
+      <div class="bg-white rounded-2xl shadow-2xl max-w-lg w-full max-h-[90vh] flex flex-col overflow-hidden">
+        <div class="p-5 border-b border-slate-100 flex items-center justify-between gap-3">
+          <div class="flex items-center gap-2.5">
+            <div class="w-9 h-9 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center">
+              <FolderPlus class="w-5 h-5" />
+            </div>
+            <div>
+              <h3 class="text-lg font-extrabold text-slate-900">Buat Kelompok Baru</h3>
+              <p class="text-xs text-slate-500">Masukkan mahasiswa No Group ke kelompok baru</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            @click="closeCreateGroupModal"
+            class="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+          >
+            <X class="w-5 h-5" />
+          </button>
+        </div>
+
+        <form @submit.prevent="handleSaveCreateGroup" class="p-5 overflow-y-auto space-y-4 flex-1">
+          <div
+            v-if="createGroupError"
+            class="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold"
+          >
+            {{ createGroupError }}
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="block text-xs font-bold text-slate-600 mb-1">Kelas *</label>
+              <select
+                v-model="createGroupForm.class_id"
+                required
+                class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              >
+                <option v-for="c in classes" :key="c.id" :value="c.id">
+                  Kelas {{ c.name }}
+                </option>
+              </select>
+            </div>
+
+            <div>
+              <label class="block text-xs font-bold text-slate-600 mb-1">Nama Kelompok *</label>
+              <input
+                v-model="createGroupForm.name"
+                type="text"
+                required
+                placeholder="Contoh: Kelompok 20"
+                class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label class="block text-xs font-bold text-slate-600 mb-1">Topik Presentasi *</label>
+            <input
+              v-model="createGroupForm.topic"
+              type="text"
+              required
+              placeholder="Judul presentasi..."
+              class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            />
+          </div>
+
+          <!-- Anggota Terpilih -->
+          <div class="space-y-2 pt-2 border-t border-slate-100">
+            <label class="block text-xs font-bold text-slate-700">
+              Anggota Kelompok Baru ({{ createGroupForm.students.length }} mahasiswa)
+            </label>
+            <div v-if="createGroupForm.students.length === 0" class="text-xs text-slate-400 italic">
+              Belum ada mahasiswa dipilih.
+            </div>
+            <div v-else class="flex flex-wrap gap-1.5">
+              <span
+                v-for="(st, idx) in createGroupForm.students"
+                :key="st.id"
+                class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-50 border border-indigo-200 text-xs font-semibold text-indigo-800"
+              >
+                <span>{{ st.name }}</span>
+                <span class="font-mono text-[10px] text-indigo-500">({{ st.nim }})</span>
+                <button
+                  type="button"
+                  @click="removeStudentFromCreateModal(idx)"
+                  class="text-indigo-400 hover:text-rose-600 cursor-pointer"
+                >
+                  <X class="w-3.5 h-3.5" />
+                </button>
+              </span>
+            </div>
+
+            <!-- Tambah cepat mahasiswa No Group lain di kelas yang sama -->
+            <div
+              v-if="unassignedForCreatingClass.length > 0"
+              class="p-3 rounded-xl bg-amber-50 border border-amber-200 space-y-2 mt-2"
+            >
+              <p class="text-[11px] font-bold text-amber-900">
+                Tambah mahasiswa No Group lain di kelas ini:
+              </p>
+              <div class="flex flex-wrap gap-1.5">
+                <button
+                  v-for="u in unassignedForCreatingClass"
+                  :key="u.id"
+                  type="button"
+                  @click="addStudentToCreateModal(u)"
+                  class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white hover:bg-indigo-50 border border-amber-300 hover:border-indigo-400 text-[11px] font-semibold text-slate-800 transition cursor-pointer"
+                >
+                  <Plus class="w-3 h-3 text-indigo-600" />
+                  <span>{{ u.name }}</span>
+                  <span class="text-slate-400 font-mono">({{ u.nim }})</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="pt-4 border-t border-slate-100 flex items-center justify-end gap-2">
+            <button
+              type="button"
+              @click="closeCreateGroupModal"
+              class="px-4 py-2.5 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-bold transition cursor-pointer"
+            >
+              Batal
+            </button>
+            <button
+              type="submit"
+              :disabled="creatingGroup"
+              class="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold transition cursor-pointer"
+            >
+              <FolderPlus class="w-4 h-4" />
+              <span>{{ creatingGroup ? 'Membuat...' : 'Buat Kelompok' }}</span>
             </button>
           </div>
         </form>
