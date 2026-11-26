@@ -1,0 +1,1225 @@
+import express from 'express';
+import cors from 'cors';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import dotenv from 'dotenv';
+import {
+  sql,
+  isNeonConfigured,
+  ADMIN_PASSWORD,
+  ensureNeonTables,
+  getDemoState,
+} from './db.js';
+
+dotenv.config();
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const app = express();
+const PORT = Number(process.env.PORT || 3001);
+
+app.use(cors());
+app.use(express.json({ limit: '5mb' }));
+
+// ==========================================
+// HELPERS & MIDDLEWARE
+// ==========================================
+
+function requireAdmin(req, res, next) {
+  const token = String(req.headers['x-admin-token'] || '').trim();
+  if (!token || token !== ADMIN_PASSWORD) {
+    return res.status(401).json({
+      error: 'Akses khusus Dosen (Admin). Silakan masuk sebagai Admin terlebih dahulu.',
+    });
+  }
+  next();
+}
+
+function calculateWeightedScore(materi, penyampaian, visual) {
+  const total = materi * 0.35 + penyampaian * 0.35 + visual * 0.3;
+  return Number(total.toFixed(2));
+}
+
+function validateScore(value, fieldName) {
+  const num = Number(value);
+  if (Number.isNaN(num) || num < 0 || num > 100) {
+    throw new Error(`Nilai ${fieldName} harus berupa angka antara 0 sampai 100.`);
+  }
+  return Number(num.toFixed(2));
+}
+
+// Normalisasi payload JSON import agar mendukung format `groups` maupun flat `students`
+function normalizeImportPayload(body) {
+  const items = Array.isArray(body) ? body : [body];
+  const normalizedClasses = [];
+
+  for (const item of items) {
+    if (!item || typeof item !== 'object') {
+      throw new Error('Format JSON tidak valid. Harus berupa object kelas atau array kelas.');
+    }
+
+    const className = String(item.class_name || item.kelas || item.class || '').trim();
+    const description = String(item.description || item.deskripsi || '').trim();
+
+    if (!className) {
+      throw new Error('Field "class_name" (nama kelas) wajib diisi pada JSON.');
+    }
+
+    const groupMap = new Map();
+
+    // Format 1: { class_name, groups: [ { name, topic, members: [{ nim, name }] } ] }
+    if (Array.isArray(item.groups)) {
+      for (const g of item.groups) {
+        const gName = String(g.name || g.kelompok || '').trim();
+        if (!gName) throw new Error(`Ada kelompok tanpa "name" di kelas ${className}.`);
+        const gTopic = String(g.topic || g.topik || `Presentasi ${gName}`).trim();
+        const key = gName.toLowerCase();
+
+        if (!groupMap.has(key)) {
+          groupMap.set(key, { name: gName, topic: gTopic, members: [] });
+        }
+        const target = groupMap.get(key);
+        if (Array.isArray(g.members)) {
+          for (const m of g.members) {
+            if (typeof m === 'string') {
+              const sName = m.trim();
+              if (sName) target.members.push({ nim: sName.toLowerCase().replace(/\s+/g, '-'), name: sName });
+            } else if (m && typeof m === 'object') {
+              const sName = String(m.name || m.nama || '').trim();
+              const sNim = String(m.nim || m.id || '').trim() || sName.toLowerCase().replace(/\s+/g, '-');
+              if (sName) target.members.push({ nim: sNim, name: sName });
+            }
+          }
+        }
+      }
+    }
+
+    // Format 2: { class_name, students: [ { nim, name, group, topic? } ] }
+    if (Array.isArray(item.students)) {
+      for (const s of item.students) {
+        const sName = String(s.name || s.nama || '').trim();
+        const sNim = String(s.nim || s.id || '').trim() || sName.toLowerCase().replace(/\s+/g, '-');
+        const gName = String(s.group || s.kelompok || '').trim();
+        const gTopic = String(s.topic || s.topik || `Presentasi ${gName}`).trim();
+
+        if (!sName || !gName) {
+          throw new Error(`Setiap mahasiswa di array "students" wajib memiliki "name" dan "group".`);
+        }
+
+        const key = gName.toLowerCase();
+        if (!groupMap.has(key)) {
+          groupMap.set(key, { name: gName, topic: gTopic, members: [] });
+        }
+        groupMap.get(key).members.push({ nim: sNim, name: sName });
+      }
+    }
+
+    const groups = Array.from(groupMap.values());
+    if (groups.length === 0) {
+      throw new Error(`Kelas "${className}" belum memiliki data "groups" atau "students".`);
+    }
+
+    normalizedClasses.push({
+      class_name: className,
+      description,
+      groups,
+    });
+  }
+
+  return normalizedClasses;
+}
+
+function buildDashboardData(classes, groups, students, assessments, filterClassId = null) {
+  const classMap = new Map(classes.map((c) => [Number(c.id), c]));
+
+  const filteredGroups = filterClassId
+    ? groups.filter((g) => Number(g.class_id) === Number(filterClassId))
+    : groups;
+
+  const allowedGroupIds = new Set(filteredGroups.map((g) => Number(g.id)));
+  const filteredAssessments = assessments.filter((a) =>
+    allowedGroupIds.has(Number(a.group_id))
+  );
+  const filteredStudents = filterClassId
+    ? students.filter((s) => Number(s.class_id) === Number(filterClassId))
+    : students;
+
+  const byGroup = new Map();
+  for (const a of filteredAssessments) {
+    const gid = Number(a.group_id);
+    if (!byGroup.has(gid)) byGroup.set(gid, []);
+    byGroup.get(gid).push(a);
+  }
+
+  const studentsByGroup = new Map();
+  for (const s of filteredStudents) {
+    const gid = Number(s.group_id);
+    if (!gid) continue;
+    if (!studentsByGroup.has(gid)) studentsByGroup.set(gid, []);
+    studentsByGroup.get(gid).push(s);
+  }
+
+  const groupStats = filteredGroups.map((g) => {
+    const gid = Number(g.id);
+    const list = byGroup.get(gid) || [];
+    const memberStudents = studentsByGroup.get(gid) || [];
+    const count = list.length;
+
+    const avg = (key) =>
+      count === 0
+        ? null
+        : Number(
+            (list.reduce((sum, item) => sum + Number(item[key]), 0) / count).toFixed(2)
+          );
+
+    const avgTotal = avg('total_score');
+    const cls = classMap.get(Number(g.class_id));
+
+    return {
+      id: gid,
+      class_id: g.class_id ? Number(g.class_id) : null,
+      class_name: cls?.name || 'Tanpa Kelas',
+      name: g.name,
+      topic: g.topic,
+      members:
+        memberStudents.length > 0
+          ? memberStudents.map((s) => s.name).join(', ')
+          : g.members || '',
+      student_count: memberStudents.length,
+      students: memberStudents,
+      status: g.status,
+      created_at: g.created_at,
+      assessment_count: count,
+      avg_total: avgTotal,
+      avg_materi: avg('score_materi'),
+      avg_penyampaian: avg('score_penyampaian'),
+      avg_visual: avg('score_visual'),
+      avg_kompak: avg('score_kompak'),
+      min_individual:
+        count === 0
+          ? null
+          : Number(Math.min(...list.map((i) => Number(i.total_score))).toFixed(2)),
+      max_individual:
+        count === 0
+          ? null
+          : Number(Math.max(...list.map((i) => Number(i.total_score))).toFixed(2)),
+    };
+  });
+
+  const rankedGroups = [...groupStats].sort((a, b) => {
+    if (a.avg_total === null && b.avg_total === null) return a.id - b.id;
+    if (a.avg_total === null) return 1;
+    if (b.avg_total === null) return -1;
+    if (b.avg_total !== a.avg_total) return b.avg_total - a.avg_total;
+    return b.assessment_count - a.assessment_count;
+  });
+
+  const scoredGroups = rankedGroups.filter((g) => g.avg_total !== null);
+  const highestGroup = scoredGroups.length > 0 ? scoredGroups[0] : null;
+  const lowestGroup =
+    scoredGroups.length > 0 ? scoredGroups[scoredGroups.length - 1] : null;
+
+  const overallAverage =
+    scoredGroups.length > 0
+      ? Number(
+          (
+            scoredGroups.reduce((sum, g) => sum + g.avg_total, 0) / scoredGroups.length
+          ).toFixed(2)
+        )
+      : null;
+
+  const presentingGroups = groupStats.filter((g) => g.status === 'presenting');
+
+  // Ringkasan per kelas untuk dropdown filter
+  const classSummaries = classes.map((c) => {
+    const cid = Number(c.id);
+    const cGroups = groups.filter((g) => Number(g.class_id) === cid);
+    const cGroupIds = new Set(cGroups.map((g) => Number(g.id)));
+    const cStudents = students.filter((s) => Number(s.class_id) === cid);
+    const cAssessments = assessments.filter((a) => cGroupIds.has(Number(a.group_id)));
+    return {
+      id: cid,
+      name: c.name,
+      description: c.description || '',
+      group_count: cGroups.length,
+      student_count: cStudents.length,
+      assessment_count: cAssessments.length,
+    };
+  });
+
+  return {
+    classes: classSummaries,
+    summary: {
+      total_groups: filteredGroups.length,
+      total_students: filteredStudents.length,
+      scored_groups: scoredGroups.length,
+      total_assessments: filteredAssessments.length,
+      overall_average: overallAverage,
+      highest_group: highestGroup,
+      lowest_group: lowestGroup,
+      presenting_group: presentingGroups[0] || null,
+      presenting_groups: presentingGroups,
+    },
+    groups: rankedGroups,
+  };
+}
+
+// ==========================================
+// AUTH ROUTES (DOSEN / ADMIN)
+// ==========================================
+
+app.post('/api/admin/login', (req, res) => {
+  const password = String(req.body.password || '').trim();
+  if (password !== ADMIN_PASSWORD) {
+    return res.status(401).json({ error: 'Password Admin (Dosen) salah.' });
+  }
+  return res.json({ authenticated: true, token: ADMIN_PASSWORD });
+});
+
+app.get('/api/admin/verify', (req, res) => {
+  const token = String(req.headers['x-admin-token'] || '').trim();
+  res.json({ authenticated: Boolean(token && token === ADMIN_PASSWORD) });
+});
+
+// ==========================================
+// HEALTH & DASHBOARD
+// ==========================================
+
+app.get('/api/health', (_req, res) => {
+  res.json({
+    ok: true,
+    database: isNeonConfigured ? 'neon-postgresql' : 'demo-memory',
+    neon_configured: isNeonConfigured,
+  });
+});
+
+// Sesi aktif untuk halaman Mahasiswa: otomatis mengembalikan kelompok yang sedang maju + daftar mahasiswa kelasnya
+app.get('/api/active-session', async (_req, res) => {
+  try {
+    if (isNeonConfigured) {
+      const presentingRows = await sql`
+        SELECT g.*, c.name AS class_name, c.description AS class_description
+        FROM groups g
+        LEFT JOIN classes c ON c.id = g.class_id
+        WHERE g.status = 'presenting'
+        ORDER BY g.id ASC
+        LIMIT 1
+      `;
+      if (presentingRows.length === 0) {
+        return res.json({ presenting_group: null, students: [] });
+      }
+      const grp = presentingRows[0];
+      const [students, countRows] = await Promise.all([
+        sql`
+          SELECT s.*, g.name AS group_name
+          FROM students s
+          LEFT JOIN groups g ON g.id = s.group_id
+          WHERE s.class_id = ${grp.class_id}
+          ORDER BY s.name ASC
+        `,
+        sql`SELECT COUNT(*)::int AS cnt FROM assessments WHERE group_id = ${grp.id}`,
+      ]);
+      const groupMembers = students.filter((s) => Number(s.group_id) === Number(grp.id));
+      return res.json({
+        presenting_group: {
+          ...grp,
+          id: Number(grp.id),
+          class_id: grp.class_id ? Number(grp.class_id) : null,
+          members:
+            groupMembers.length > 0
+              ? groupMembers.map((s) => s.name).join(', ')
+              : grp.members || '',
+          assessment_count: countRows[0]?.cnt || 0,
+        },
+        students,
+      });
+    }
+
+    const demo = getDemoState();
+    const grp = demo.groups.find((g) => g.status === 'presenting');
+    if (!grp) return res.json({ presenting_group: null, students: [] });
+    const cls = demo.classes.find((c) => c.id === grp.class_id);
+    const students = demo.students
+      .filter((s) => s.class_id === grp.class_id)
+      .map((s) => ({
+        ...s,
+        group_name: demo.groups.find((g) => g.id === s.group_id)?.name || null,
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    const assessmentCount = demo.assessments.filter((a) => a.group_id === grp.id).length;
+
+    return res.json({
+      presenting_group: {
+        ...grp,
+        class_name: cls?.name || 'Tanpa Kelas',
+        class_description: cls?.description || '',
+        assessment_count: assessmentCount,
+      },
+      students,
+    });
+  } catch (err) {
+    console.error('GET /api/active-session error:', err);
+    res.status(500).json({ error: 'Gagal memuat sesi presentasi aktif.', detail: err.message });
+  }
+});
+
+app.get('/api/dashboard', async (req, res) => {
+  try {
+    const classId = req.query.class_id ? Number(req.query.class_id) : null;
+
+    if (isNeonConfigured) {
+      const [classes, groups, students, assessments] = await Promise.all([
+        sql`SELECT * FROM classes ORDER BY name ASC`,
+        sql`SELECT * FROM groups ORDER BY id ASC`,
+        sql`SELECT * FROM students ORDER BY name ASC`,
+        sql`SELECT * FROM assessments ORDER BY created_at DESC`,
+      ]);
+      return res.json({
+        database: 'neon-postgresql',
+        ...buildDashboardData(classes, groups, students, assessments, classId),
+      });
+    }
+
+    const demo = getDemoState();
+    return res.json({
+      database: 'demo-memory',
+      ...buildDashboardData(
+        demo.classes,
+        demo.groups,
+        demo.students,
+        demo.assessments,
+        classId
+      ),
+    });
+  } catch (err) {
+    console.error('GET /api/dashboard error:', err);
+    res.status(500).json({ error: 'Gagal memuat data dashboard.', detail: err.message });
+  }
+});
+
+// ==========================================
+// CLASSES ROUTES
+// ==========================================
+
+app.get('/api/classes', async (_req, res) => {
+  try {
+    if (isNeonConfigured) {
+      const [classes, groups, students, assessments] = await Promise.all([
+        sql`SELECT * FROM classes ORDER BY name ASC`,
+        sql`SELECT * FROM groups ORDER BY id ASC`,
+        sql`SELECT * FROM students ORDER BY name ASC`,
+        sql`SELECT * FROM assessments`,
+      ]);
+      const data = buildDashboardData(classes, groups, students, assessments);
+      return res.json({ classes: data.classes });
+    }
+
+    const demo = getDemoState();
+    const data = buildDashboardData(
+      demo.classes,
+      demo.groups,
+      demo.students,
+      demo.assessments
+    );
+    return res.json({ classes: data.classes });
+  } catch (err) {
+    console.error('GET /api/classes error:', err);
+    res.status(500).json({ error: 'Gagal memuat daftar kelas.', detail: err.message });
+  }
+});
+
+app.post('/api/classes', requireAdmin, async (req, res) => {
+  try {
+    const name = String(req.body.name || '').trim();
+    const description = String(req.body.description || '').trim();
+    if (!name) {
+      return res.status(400).json({ error: 'Nama kelas wajib diisi.' });
+    }
+
+    if (isNeonConfigured) {
+      const rows = await sql`
+        INSERT INTO classes (name, description)
+        VALUES (${name}, ${description})
+        RETURNING *
+      `;
+      return res.status(201).json({ class: rows[0] });
+    }
+
+    const demo = getDemoState();
+    if (demo.classes.some((c) => c.name.toLowerCase() === name.toLowerCase())) {
+      return res.status(409).json({ error: 'Nama kelas sudah ada.' });
+    }
+    const created = {
+      id: demo.nextClassId++,
+      name,
+      description,
+      created_at: new Date().toISOString(),
+    };
+    demo.classes.push(created);
+    return res.status(201).json({ class: created });
+  } catch (err) {
+    if (err.code === '23505') {
+      return res.status(409).json({ error: 'Nama kelas sudah terdaftar.' });
+    }
+    console.error('POST /api/classes error:', err);
+    res.status(500).json({ error: 'Gagal membuat kelas.', detail: err.message });
+  }
+});
+
+app.delete('/api/classes/:id', requireAdmin, async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) return res.status(400).json({ error: 'ID kelas tidak valid.' });
+
+    if (isNeonConfigured) {
+      const deleted = await sql`DELETE FROM classes WHERE id = ${id} RETURNING id`;
+      if (deleted.length === 0) return res.status(404).json({ error: 'Kelas tidak ditemukan.' });
+      return res.json({ deleted: true, id });
+    }
+
+    const demo = getDemoState();
+    const idx = demo.classes.findIndex((c) => c.id === id);
+    if (idx === -1) return res.status(404).json({ error: 'Kelas tidak ditemukan.' });
+    demo.classes.splice(idx, 1);
+    const removedGroupIds = new Set(
+      demo.groups.filter((g) => g.class_id === id).map((g) => g.id)
+    );
+    demo.groups = demo.groups.filter((g) => g.class_id !== id);
+    demo.students = demo.students.filter((s) => s.class_id !== id);
+    demo.assessments = demo.assessments.filter((a) => !removedGroupIds.has(a.group_id));
+    return res.json({ deleted: true, id });
+  } catch (err) {
+    console.error('DELETE /api/classes/:id error:', err);
+    res.status(500).json({ error: 'Gagal menghapus kelas.', detail: err.message });
+  }
+});
+
+// ==========================================
+// JSON IMPORT (KELAS + KELOMPOK + MAHASISWA)
+// ==========================================
+
+app.post('/api/import/json', requireAdmin, async (req, res) => {
+  try {
+    const parsedClasses = normalizeImportPayload(req.body);
+
+    let classesProcessed = 0;
+    let groupsProcessed = 0;
+    let studentsProcessed = 0;
+    const importedClassIds = [];
+
+    if (isNeonConfigured) {
+      for (const cls of parsedClasses) {
+        // Upsert class
+        const existingCls = await sql`
+          SELECT * FROM classes WHERE LOWER(TRIM(name)) = LOWER(TRIM(${cls.class_name}))
+        `;
+        let classRow;
+        if (existingCls.length > 0) {
+          const updated = await sql`
+            UPDATE classes
+            SET description = COALESCE(NULLIF(${cls.description}, ''), description)
+            WHERE id = ${existingCls[0].id}
+            RETURNING *
+          `;
+          classRow = updated[0];
+        } else {
+          const inserted = await sql`
+            INSERT INTO classes (name, description)
+            VALUES (${cls.class_name}, ${cls.description})
+            RETURNING *
+          `;
+          classRow = inserted[0];
+        }
+        classesProcessed++;
+        importedClassIds.push(classRow.id);
+
+        for (const grp of cls.groups) {
+          const membersText = grp.members.map((m) => m.name).join(', ');
+          const existingGrp = await sql`
+            SELECT * FROM groups
+            WHERE class_id = ${classRow.id} AND LOWER(TRIM(name)) = LOWER(TRIM(${grp.name}))
+          `;
+          let groupRow;
+          if (existingGrp.length > 0) {
+            const updated = await sql`
+              UPDATE groups
+              SET topic = ${grp.topic}, members = ${membersText}
+              WHERE id = ${existingGrp[0].id}
+              RETURNING *
+            `;
+            groupRow = updated[0];
+          } else {
+            const inserted = await sql`
+              INSERT INTO groups (class_id, name, topic, members, status)
+              VALUES (${classRow.id}, ${grp.name}, ${grp.topic}, ${membersText}, 'waiting')
+              RETURNING *
+            `;
+            groupRow = inserted[0];
+          }
+          groupsProcessed++;
+
+          for (const st of grp.members) {
+            const existingSt = await sql`
+              SELECT * FROM students
+              WHERE class_id = ${classRow.id} AND LOWER(TRIM(nim)) = LOWER(TRIM(${st.nim}))
+            `;
+            if (existingSt.length > 0) {
+              await sql`
+                UPDATE students
+                SET name = ${st.name}, group_id = ${groupRow.id}
+                WHERE id = ${existingSt[0].id}
+              `;
+            } else {
+              await sql`
+                INSERT INTO students (class_id, group_id, nim, name)
+                VALUES (${classRow.id}, ${groupRow.id}, ${st.nim}, ${st.name})
+              `;
+            }
+            studentsProcessed++;
+          }
+        }
+      }
+    } else {
+      const demo = getDemoState();
+      for (const cls of parsedClasses) {
+        let classRow = demo.classes.find(
+          (c) => c.name.trim().toLowerCase() === cls.class_name.toLowerCase()
+        );
+        if (!classRow) {
+          classRow = {
+            id: demo.nextClassId++,
+            name: cls.class_name,
+            description: cls.description,
+            created_at: new Date().toISOString(),
+          };
+          demo.classes.push(classRow);
+        } else if (cls.description) {
+          classRow.description = cls.description;
+        }
+        classesProcessed++;
+        importedClassIds.push(classRow.id);
+
+        for (const grp of cls.groups) {
+          const membersText = grp.members.map((m) => m.name).join(', ');
+          let groupRow = demo.groups.find(
+            (g) =>
+              g.class_id === classRow.id &&
+              g.name.trim().toLowerCase() === grp.name.toLowerCase()
+          );
+          if (!groupRow) {
+            groupRow = {
+              id: demo.nextGroupId++,
+              class_id: classRow.id,
+              name: grp.name,
+              topic: grp.topic,
+              members: membersText,
+              status: 'waiting',
+              created_at: new Date().toISOString(),
+            };
+            demo.groups.push(groupRow);
+          } else {
+            groupRow.topic = grp.topic;
+            groupRow.members = membersText;
+          }
+          groupsProcessed++;
+
+          for (const st of grp.members) {
+            let studentRow = demo.students.find(
+              (s) =>
+                s.class_id === classRow.id &&
+                s.nim.trim().toLowerCase() === st.nim.toLowerCase()
+            );
+            if (!studentRow) {
+              demo.students.push({
+                id: demo.nextStudentId++,
+                class_id: classRow.id,
+                group_id: groupRow.id,
+                nim: st.nim,
+                name: st.name,
+              });
+            } else {
+              studentRow.name = st.name;
+              studentRow.group_id = groupRow.id;
+            }
+            studentsProcessed++;
+          }
+        }
+      }
+    }
+
+    return res.status(201).json({
+      success: true,
+      classes_processed: classesProcessed,
+      groups_processed: groupsProcessed,
+      students_processed: studentsProcessed,
+      class_ids: importedClassIds,
+    });
+  } catch (err) {
+    console.error('POST /api/import/json error:', err);
+    res.status(400).json({ error: err.message || 'Gagal mengimpor data JSON.' });
+  }
+});
+
+// ==========================================
+// STUDENTS ROUTES
+// ==========================================
+
+app.get('/api/students', async (req, res) => {
+  try {
+    const classId = req.query.class_id ? Number(req.query.class_id) : null;
+
+    if (isNeonConfigured) {
+      const rows = classId
+        ? await sql`
+            SELECT s.*, g.name AS group_name, c.name AS class_name
+            FROM students s
+            LEFT JOIN groups g ON g.id = s.group_id
+            LEFT JOIN classes c ON c.id = s.class_id
+            WHERE s.class_id = ${classId}
+            ORDER BY s.name ASC
+          `
+        : await sql`
+            SELECT s.*, g.name AS group_name, c.name AS class_name
+            FROM students s
+            LEFT JOIN groups g ON g.id = s.group_id
+            LEFT JOIN classes c ON c.id = s.class_id
+            ORDER BY c.name ASC, s.name ASC
+          `;
+      return res.json({ students: rows });
+    }
+
+    const demo = getDemoState();
+    const list = demo.students
+      .filter((s) => (!classId ? true : Number(s.class_id) === classId))
+      .map((s) => ({
+        ...s,
+        group_name: demo.groups.find((g) => g.id === s.group_id)?.name || null,
+        class_name: demo.classes.find((c) => c.id === s.class_id)?.name || null,
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    return res.json({ students: list });
+  } catch (err) {
+    console.error('GET /api/students error:', err);
+    res.status(500).json({ error: 'Gagal memuat daftar mahasiswa.', detail: err.message });
+  }
+});
+
+// ==========================================
+// GROUPS ROUTES
+// ==========================================
+
+app.get('/api/groups', async (req, res) => {
+  try {
+    const classId = req.query.class_id ? Number(req.query.class_id) : null;
+
+    if (isNeonConfigured) {
+      const [classes, groups, students, assessments] = await Promise.all([
+        sql`SELECT * FROM classes ORDER BY name ASC`,
+        sql`SELECT * FROM groups ORDER BY id ASC`,
+        sql`SELECT * FROM students ORDER BY name ASC`,
+        sql`SELECT * FROM assessments`,
+      ]);
+      const data = buildDashboardData(classes, groups, students, assessments, classId);
+      return res.json({ groups: data.groups, classes: data.classes });
+    }
+
+    const demo = getDemoState();
+    const data = buildDashboardData(
+      demo.classes,
+      demo.groups,
+      demo.students,
+      demo.assessments,
+      classId
+    );
+    return res.json({ groups: data.groups, classes: data.classes });
+  } catch (err) {
+    console.error('GET /api/groups error:', err);
+    res.status(500).json({ error: 'Gagal memuat daftar kelompok.', detail: err.message });
+  }
+});
+
+app.post('/api/groups', requireAdmin, async (req, res) => {
+  try {
+    const class_id = Number(req.body.class_id);
+    const name = String(req.body.name || '').trim();
+    const topic = String(req.body.topic || '').trim();
+    const members = String(req.body.members || '').trim();
+    const status = ['waiting', 'presenting', 'done'].includes(req.body.status)
+      ? req.body.status
+      : 'waiting';
+
+    if (!Number.isInteger(class_id)) {
+      return res.status(400).json({ error: 'Pilih kelas terlebih dahulu.' });
+    }
+    if (!name || !topic) {
+      return res.status(400).json({ error: 'Nama kelompok dan topik presentasi wajib diisi.' });
+    }
+
+    if (isNeonConfigured) {
+      if (status === 'presenting') {
+        await sql`UPDATE groups SET status = 'done' WHERE status = 'presenting'`;
+      }
+      const rows = await sql`
+        INSERT INTO groups (class_id, name, topic, members, status)
+        VALUES (${class_id}, ${name}, ${topic}, ${members}, ${status})
+        RETURNING *
+      `;
+      return res.status(201).json({ group: rows[0] });
+    }
+
+    const demo = getDemoState();
+    const duplicate = demo.groups.some(
+      (g) => g.class_id === class_id && g.name.toLowerCase() === name.toLowerCase()
+    );
+    if (duplicate) {
+      return res.status(409).json({ error: 'Nama kelompok sudah terdaftar di kelas ini.' });
+    }
+    if (status === 'presenting') {
+      demo.groups.forEach((g) => {
+        if (g.status === 'presenting') g.status = 'done';
+      });
+    }
+    const newGroup = {
+      id: demo.nextGroupId++,
+      class_id,
+      name,
+      topic,
+      members,
+      status,
+      created_at: new Date().toISOString(),
+    };
+    demo.groups.push(newGroup);
+    return res.status(201).json({ group: newGroup });
+  } catch (err) {
+    if (err.code === '23505') {
+      return res.status(409).json({ error: 'Nama kelompok sudah terdaftar di kelas ini.' });
+    }
+    console.error('POST /api/groups error:', err);
+    res.status(500).json({ error: 'Gagal menambahkan kelompok.', detail: err.message });
+  }
+});
+
+app.patch('/api/groups/:id', requireAdmin, async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) return res.status(400).json({ error: 'ID kelompok tidak valid.' });
+
+    const { name, topic, members, status, students } = req.body;
+    if (status && !['waiting', 'presenting', 'done'].includes(status)) {
+      return res.status(400).json({ error: 'Status tidak valid.' });
+    }
+
+    if (isNeonConfigured) {
+      const existing = await sql`SELECT * FROM groups WHERE id = ${id}`;
+      if (existing.length === 0) return res.status(404).json({ error: 'Kelompok tidak ditemukan.' });
+
+      const current = existing[0];
+      const nextName = name !== undefined ? String(name).trim() : current.name;
+      const nextTopic = topic !== undefined ? String(topic).trim() : current.topic;
+      let nextMembers = members !== undefined ? String(members).trim() : current.members;
+      const nextStatus = status !== undefined ? status : current.status;
+
+      if (!nextName || !nextTopic) {
+        return res.status(400).json({ error: 'Nama kelompok dan topik presentasi wajib diisi.' });
+      }
+
+      if (nextStatus === 'presenting') {
+        await sql`
+          UPDATE groups
+          SET status = 'done'
+          WHERE status = 'presenting' AND id <> ${id}
+        `;
+      }
+
+      // Jika daftar mahasiswa (students) dikirim dari GUI Edit Kelompok, sinkronkan tabel students
+      if (Array.isArray(students)) {
+        const cleaned = students
+          .map((s) => ({
+            id: s.id ? Number(s.id) : null,
+            nim: String(s.nim || '').trim(),
+            name: String(s.name || '').trim(),
+          }))
+          .filter((s) => s.name);
+
+        const keptIds = [];
+        for (const st of cleaned) {
+          const nimVal = st.nim || st.name.toLowerCase().replace(/\s+/g, '-');
+          if (st.id) {
+            await sql`
+              UPDATE students
+              SET nim = ${nimVal}, name = ${st.name}, group_id = ${id}
+              WHERE id = ${st.id} AND class_id = ${current.class_id}
+            `;
+            keptIds.push(st.id);
+          } else {
+            const existingByNim = await sql`
+              SELECT id FROM students
+              WHERE class_id = ${current.class_id} AND LOWER(TRIM(nim)) = LOWER(TRIM(${nimVal}))
+            `;
+            if (existingByNim.length > 0) {
+              await sql`
+                UPDATE students
+                SET name = ${st.name}, group_id = ${id}
+                WHERE id = ${existingByNim[0].id}
+              `;
+              keptIds.push(Number(existingByNim[0].id));
+            } else {
+              const inserted = await sql`
+                INSERT INTO students (class_id, group_id, nim, name)
+                VALUES (${current.class_id}, ${id}, ${nimVal}, ${st.name})
+                RETURNING id
+              `;
+              keptIds.push(Number(inserted[0].id));
+            }
+          }
+        }
+
+        // Lepaskan mahasiswa lama di kelompok ini yang tidak ada di daftar baru
+        const currentStudents = await sql`SELECT id FROM students WHERE group_id = ${id}`;
+        for (const cs of currentStudents) {
+          if (!keptIds.includes(Number(cs.id))) {
+            await sql`UPDATE students SET group_id = NULL WHERE id = ${cs.id}`;
+          }
+        }
+
+        nextMembers = cleaned.map((s) => s.name).join(', ');
+      }
+
+      const updated = await sql`
+        UPDATE groups
+        SET name = ${nextName}, topic = ${nextTopic}, members = ${nextMembers}, status = ${nextStatus}
+        WHERE id = ${id}
+        RETURNING *
+      `;
+      return res.json({ group: updated[0] });
+    }
+
+    const demo = getDemoState();
+    const group = demo.groups.find((g) => g.id === id);
+    if (!group) return res.status(404).json({ error: 'Kelompok tidak ditemukan.' });
+
+    if (status === 'presenting') {
+      demo.groups.forEach((g) => {
+        if (g.status === 'presenting' && g.id !== id) {
+          g.status = 'done';
+        }
+      });
+    }
+    if (name !== undefined) group.name = String(name).trim();
+    if (topic !== undefined) group.topic = String(topic).trim();
+    if (members !== undefined) group.members = String(members).trim();
+    if (status !== undefined) group.status = status;
+
+    if (Array.isArray(students)) {
+      const cleaned = students
+        .map((s) => ({
+          id: s.id ? Number(s.id) : null,
+          nim: String(s.nim || '').trim(),
+          name: String(s.name || '').trim(),
+        }))
+        .filter((s) => s.name);
+
+      const keptIds = [];
+      for (const st of cleaned) {
+        const nimVal = st.nim || st.name.toLowerCase().replace(/\s+/g, '-');
+        const existingSt =
+          (st.id && demo.students.find((x) => x.id === st.id)) ||
+          demo.students.find(
+            (x) =>
+              x.class_id === group.class_id &&
+              x.nim.trim().toLowerCase() === nimVal.toLowerCase()
+          );
+        if (existingSt) {
+          existingSt.nim = nimVal;
+          existingSt.name = st.name;
+          existingSt.group_id = id;
+          keptIds.push(existingSt.id);
+        } else {
+          const newId = demo.nextStudentId++;
+          demo.students.push({
+            id: newId,
+            class_id: group.class_id,
+            group_id: id,
+            nim: nimVal,
+            name: st.name,
+          });
+          keptIds.push(newId);
+        }
+      }
+      demo.students.forEach((s) => {
+        if (s.group_id === id && !keptIds.includes(s.id)) {
+          s.group_id = null;
+        }
+      });
+      group.members = cleaned.map((s) => s.name).join(', ');
+    }
+
+    return res.json({ group });
+  } catch (err) {
+    if (err.code === '23505') {
+      return res.status(409).json({ error: 'Nama kelompok atau NIM sudah digunakan di kelas ini.' });
+    }
+    console.error('PATCH /api/groups/:id error:', err);
+    res.status(500).json({ error: 'Gagal memperbarui kelompok.', detail: err.message });
+  }
+});
+
+app.delete('/api/groups/:id', requireAdmin, async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) return res.status(400).json({ error: 'ID kelompok tidak valid.' });
+
+    if (isNeonConfigured) {
+      const deleted = await sql`DELETE FROM groups WHERE id = ${id} RETURNING id`;
+      if (deleted.length === 0) return res.status(404).json({ error: 'Kelompok tidak ditemukan.' });
+      return res.json({ deleted: true, id });
+    }
+
+    const demo = getDemoState();
+    const idx = demo.groups.findIndex((g) => g.id === id);
+    if (idx === -1) return res.status(404).json({ error: 'Kelompok tidak ditemukan.' });
+    demo.groups.splice(idx, 1);
+    demo.students.forEach((s) => {
+      if (s.group_id === id) s.group_id = null;
+    });
+    demo.assessments = demo.assessments.filter((a) => a.group_id !== id);
+    return res.json({ deleted: true, id });
+  } catch (err) {
+    console.error('DELETE /api/groups/:id error:', err);
+    res.status(500).json({ error: 'Gagal menghapus kelompok.', detail: err.message });
+  }
+});
+
+// ==========================================
+// ASSESSMENTS ROUTES
+// ==========================================
+
+app.get('/api/groups/:id/assessments', async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) return res.status(400).json({ error: 'ID kelompok tidak valid.' });
+
+    if (isNeonConfigured) {
+      const rows = await sql`
+        SELECT a.*, g.name AS assessor_group_name
+        FROM assessments a
+        LEFT JOIN groups g ON g.id = a.assessor_group_id
+        WHERE a.group_id = ${id}
+        ORDER BY a.created_at DESC
+      `;
+      return res.json({ assessments: rows });
+    }
+
+    const demo = getDemoState();
+    const rows = demo.assessments
+      .filter((a) => a.group_id === id)
+      .sort((a, b) => new Date(b.created_at) - new Date(a.created_at))
+      .map((a) => ({
+        ...a,
+        assessor_group_name:
+          demo.groups.find((g) => g.id === a.assessor_group_id)?.name || null,
+      }));
+    return res.json({ assessments: rows });
+  } catch (err) {
+    console.error('GET /api/groups/:id/assessments error:', err);
+    res.status(500).json({ error: 'Gagal memuat detail penilaian.', detail: err.message });
+  }
+});
+
+app.post('/api/assessments', async (req, res) => {
+  try {
+    const group_id = Number(req.body.group_id);
+    const assessor_student_id = req.body.assessor_student_id
+      ? Number(req.body.assessor_student_id)
+      : null;
+    let assessor_name = String(req.body.assessor_name || '').trim();
+    let assessor_nim = String(req.body.assessor_nim || '').trim();
+    let assessor_group_id = req.body.assessor_group_id
+      ? Number(req.body.assessor_group_id)
+      : null;
+    const comment = String(req.body.comment || '').trim();
+
+    if (!Number.isInteger(group_id)) {
+      return res.status(400).json({ error: 'Pilih kelompok yang akan dinilai terlebih dahulu.' });
+    }
+
+    const score_materi = validateScore(req.body.score_materi, 'Penguasaan Materi');
+    const score_penyampaian = validateScore(req.body.score_penyampaian, 'Penyampaian');
+    const score_visual = validateScore(req.body.score_visual, 'Desain Slide / Visual');
+    const score_kompak = 0;
+    const total_score = calculateWeightedScore(
+      score_materi,
+      score_penyampaian,
+      score_visual
+    );
+
+    if (isNeonConfigured) {
+      const groupRows = await sql`SELECT * FROM groups WHERE id = ${group_id}`;
+      if (groupRows.length === 0) {
+        return res.status(404).json({ error: 'Kelompok yang dipilih tidak ditemukan.' });
+      }
+      const targetGroup = groupRows[0];
+
+      if (assessor_student_id) {
+        const studentRows = await sql`SELECT * FROM students WHERE id = ${assessor_student_id}`;
+        if (studentRows.length === 0) {
+          return res.status(404).json({ error: 'Data mahasiswa penilai tidak ditemukan.' });
+        }
+        const st = studentRows[0];
+        if (Number(st.class_id) !== Number(targetGroup.class_id)) {
+          return res.status(400).json({
+            error: 'Mahasiswa hanya dapat menilai kelompok yang berada di kelasnya sendiri.',
+          });
+        }
+        assessor_name = st.name;
+        assessor_nim = st.nim;
+        assessor_group_id = st.group_id ? Number(st.group_id) : null;
+      }
+
+      if (!assessor_name || assessor_name.length < 2) {
+        return res.status(400).json({ error: 'Pilih atau isi nama mahasiswa penilai.' });
+      }
+      if (assessor_group_id && assessor_group_id === group_id) {
+        return res.status(400).json({
+          error: 'Kamu tidak dapat menilai kelompokmu sendiri. Pilih kelompok lain yang sedang maju.',
+        });
+      }
+
+      const inserted = await sql`
+        INSERT INTO assessments (
+          group_id, assessor_student_id, assessor_name, assessor_nim, assessor_group_id,
+          score_materi, score_penyampaian, score_visual, score_kompak,
+          total_score, comment
+        )
+        VALUES (
+          ${group_id}, ${assessor_student_id}, ${assessor_name}, ${assessor_nim}, ${assessor_group_id},
+          ${score_materi}, ${score_penyampaian}, ${score_visual}, ${score_kompak},
+          ${total_score}, ${comment}
+        )
+        RETURNING *
+      `;
+      return res.status(201).json({ assessment: inserted[0] });
+    }
+
+    const demo = getDemoState();
+    const targetGroup = demo.groups.find((g) => g.id === group_id);
+    if (!targetGroup) {
+      return res.status(404).json({ error: 'Kelompok yang dipilih tidak ditemukan.' });
+    }
+
+    if (assessor_student_id) {
+      const st = demo.students.find((s) => s.id === assessor_student_id);
+      if (!st) return res.status(404).json({ error: 'Data mahasiswa penilai tidak ditemukan.' });
+      if (Number(st.class_id) !== Number(targetGroup.class_id)) {
+        return res.status(400).json({
+          error: 'Mahasiswa hanya dapat menilai kelompok yang berada di kelasnya sendiri.',
+        });
+      }
+      assessor_name = st.name;
+      assessor_nim = st.nim;
+      assessor_group_id = st.group_id || null;
+    }
+
+    if (!assessor_name || assessor_name.length < 2) {
+      return res.status(400).json({ error: 'Pilih atau isi nama mahasiswa penilai.' });
+    }
+    if (assessor_group_id && assessor_group_id === group_id) {
+      return res.status(400).json({
+        error: 'Kamu tidak dapat menilai kelompokmu sendiri. Pilih kelompok lain yang sedang maju.',
+      });
+    }
+
+    const duplicate = demo.assessments.some(
+      (a) =>
+        a.group_id === group_id &&
+        a.assessor_name.trim().toLowerCase() === assessor_name.toLowerCase()
+    );
+    if (duplicate) {
+      return res.status(409).json({
+        error: `Penilai "${assessor_name}" sudah memberikan nilai untuk kelompok ini.`,
+      });
+    }
+
+    const newAssessment = {
+      id: demo.nextAssessmentId++,
+      group_id,
+      assessor_student_id,
+      assessor_name,
+      assessor_nim,
+      assessor_group_id,
+      score_materi,
+      score_penyampaian,
+      score_visual,
+      score_kompak,
+      total_score,
+      comment,
+      created_at: new Date().toISOString(),
+    };
+    demo.assessments.push(newAssessment);
+    return res.status(201).json({ assessment: newAssessment });
+  } catch (err) {
+    if (err.code === '23505') {
+      return res.status(409).json({
+        error: 'Kamu sudah pernah memberikan nilai untuk kelompok ini.',
+      });
+    }
+    if (err.message?.startsWith('Nilai ')) {
+      return res.status(400).json({ error: err.message });
+    }
+    console.error('POST /api/assessments error:', err);
+    res.status(500).json({ error: 'Gagal menyimpan penilaian.', detail: err.message });
+  }
+});
+
+app.delete('/api/assessments/:id', requireAdmin, async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) return res.status(400).json({ error: 'ID penilaian tidak valid.' });
+
+    if (isNeonConfigured) {
+      const deleted = await sql`DELETE FROM assessments WHERE id = ${id} RETURNING id`;
+      if (deleted.length === 0) return res.status(404).json({ error: 'Data penilaian tidak ditemukan.' });
+      return res.json({ deleted: true, id });
+    }
+
+    const demo = getDemoState();
+    const idx = demo.assessments.findIndex((a) => a.id === id);
+    if (idx === -1) return res.status(404).json({ error: 'Data penilaian tidak ditemukan.' });
+    demo.assessments.splice(idx, 1);
+    return res.json({ deleted: true, id });
+  } catch (err) {
+    console.error('DELETE /api/assessments/:id error:', err);
+    res.status(500).json({ error: 'Gagal menghapus penilaian.', detail: err.message });
+  }
+});
+
+// Serve static Vue build in production
+const distDir = path.resolve(__dirname, '../dist');
+app.use(express.static(distDir));
+app.get('*', (req, res, next) => {
+  if (req.path.startsWith('/api')) return next();
+  res.sendFile(path.join(distDir, 'index.html'), (err) => {
+    if (err) res.status(404).send('Frontend belum di-build. Jalankan `npm run dev` atau `npm run build`.');
+  });
+});
+
+async function start() {
+  if (isNeonConfigured) {
+    try {
+      await ensureNeonTables();
+      console.log('✅ Terhubung ke Neon Console (PostgreSQL) & tabel siap digunakan.');
+    } catch (err) {
+      console.error('❌ Gagal terhubung ke Neon PostgreSQL:', err.message);
+      process.exit(1);
+    }
+  } else {
+    console.log('ℹ️  DATABASE_URL belum diatur di .env — berjalan dalam Mode Demo (in-memory).');
+  }
+
+  app.listen(PORT, () => {
+    console.log(`🚀 Peer Assessment API berjalan di http://localhost:${PORT}`);
+  });
+}
+
+start();

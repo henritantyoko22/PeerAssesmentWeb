@@ -1,0 +1,33 @@
+{
+  "class_name": "IF-A 2026",
+  "description": "Pemrograman Web Lanjut - Kelas A",
+  "groups": [
+    {
+      "name": "Kelompok 1",
+      "topic": "Arsitektur Microservices & Cloud Native",
+      "members": [
+        { "nim": "23010001", "name": "Andi Pratama" },
+        { "nim": "23010002", "name": "Bela Kartika" },
+        { "nim": "23010003", "name": "Citra Dewi" }
+      ]
+    },
+    {
+      "name": "Kelompok 2",
+      "topic": "Implementasi Machine Learning untuk Deteksi Fraud",
+      "members": [
+        { "nim": "23010004", "name": "Dimas Saputra" },
+        { "nim": "23010005", "name": "Eka Putri" },
+        { "nim": "23010006", "name": "Fajar Nugroho" }
+      ]
+    },
+    {
+      "name": "Kelompok 3",
+      "topic": "Keamanan Aplikasi Web & OWASP Top 10",
+      "members": [
+        { "nim": "23010007", "name": "Gita Lestari" },
+        { "nim": "23010008", "name": "Hendra Wijaya" },
+        { "nim": "23010009", "name": "Intan Permata" }
+      ]
+    }
+  ]
+}
