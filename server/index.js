@@ -156,30 +156,11 @@ function getOrCreateDeviceId(req, res) {
   return newDeviceId;
 }
 
-// Lazy init tabel Neon (penting untuk Vercel Serverless cold start)
-let dbInitPromise = null;
-app.use('/api', async (_req, res, next) => {
-  if (!isNeonConfigured) return next();
-  try {
-    if (!dbInitPromise) {
-      dbInitPromise = ensureNeonTables().catch((err) => {
-        dbInitPromise = null;
-        throw err;
-      });
-    }
-    await dbInitPromise;
-    next();
-  } catch (err) {
-    console.error('Neon init error:', err);
-    res.status(500).json({ error: 'Layanan sementara tidak tersedia.' });
-  }
-});
-
 // ==========================================
 // HELPERS & MIDDLEWARE
 // ==========================================
 
-async function requireAdmin(req, res, next) {
+function requireAdmin(req, res, next) {
   const token = extractSessionToken(req);
   if (!token) {
     return res.status(401).json({ error: 'Akses ditolak.' });
@@ -191,30 +172,13 @@ async function requireAdmin(req, res, next) {
     return res.status(401).json({ error: 'Sesi tidak valid.' });
   }
 
-  try {
-    if (isNeonConfigured) {
-      const rows = await sql`
-        SELECT id, username, full_name FROM admin_users WHERE id = ${decoded.id}
-      `;
-      if (rows.length === 0) {
-        clearSessionCookie(res);
-        return res.status(401).json({ error: 'Akses ditolak.' });
-      }
-      req.adminUser = rows[0];
-    } else {
-      const demo = getDemoState();
-      const found = demo.admin_users.find((u) => u.id === decoded.id);
-      if (!found) {
-        clearSessionCookie(res);
-        return res.status(401).json({ error: 'Akses ditolak.' });
-      }
-      req.adminUser = { id: found.id, username: found.username, full_name: found.full_name };
-    }
-    next();
-  } catch (err) {
-    console.error('requireAdmin error:', err);
-    res.status(500).json({ error: 'Terjadi kesalahan sistem.' });
-  }
+  // Token sudah ditandatangani HMAC-SHA256 & disimpan di HttpOnly Cookie — verifikasi 0ms tanpa extra DB round-trip
+  req.adminUser = {
+    id: Number(decoded.id),
+    username: decoded.username,
+    full_name: decoded.full_name || '',
+  };
+  next();
 }
 
 function calculateWeightedScore(materi, penyampaian, visual) {
