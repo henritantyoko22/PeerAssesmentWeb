@@ -244,8 +244,10 @@ function pullUnassignedIntoEdit(student) {
 
 function onStudentDragStart(event, student) {
   draggedStudent.value = student;
-  event.dataTransfer.effectAllowed = 'move';
-  event.dataTransfer.setData('text/plain', String(student.id));
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.setData('text/plain', String(student.id));
+  }
 }
 
 function onStudentDragEnd() {
@@ -254,15 +256,25 @@ function onStudentDragEnd() {
   dragOverCreateZone.value = false;
 }
 
+function resolveDraggedStudent(event) {
+  if (draggedStudent.value) return draggedStudent.value;
+  const rawId = event.dataTransfer?.getData('text/plain');
+  if (!rawId) return null;
+  return allStudents.value.find((s) => String(s.id) === String(rawId)) || null;
+}
+
 function onGroupDragOver(event, group) {
-  if (!draggedStudent.value) return;
-  if (Number(draggedStudent.value.class_id) !== Number(group.class_id)) return;
+  const st = draggedStudent.value;
+  if (!st) return;
+  if (Number(st.class_id) !== Number(group.class_id)) return;
+  if (Number(st.group_id) === Number(group.id)) return;
   event.preventDefault();
-  event.dataTransfer.dropEffect = 'move';
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
   dragOverGroupId.value = group.id;
 }
 
-function onGroupDragLeave(group) {
+function onGroupDragLeave(event, group) {
+  if (event.currentTarget?.contains(event.relatedTarget)) return;
   if (dragOverGroupId.value === group.id) {
     dragOverGroupId.value = null;
   }
@@ -270,13 +282,14 @@ function onGroupDragLeave(group) {
 
 async function onGroupDrop(event, group) {
   event.preventDefault();
-  const st = draggedStudent.value;
+  const st = resolveDraggedStudent(event);
   dragOverGroupId.value = null;
   draggedStudent.value = null;
 
   if (!st) return;
+  if (Number(st.group_id) === Number(group.id)) return;
   if (Number(st.class_id) !== Number(group.class_id)) {
-    error.value = `${st.name} berada di kelas ${st.class_name}, tidak bisa dimasukkan ke ${group.name} (${group.class_name}).`;
+    error.value = `${st.name} berada di kelas berbeda, tidak bisa dimasukkan ke ${group.name} (${group.class_name}).`;
     return;
   }
 
@@ -297,11 +310,12 @@ async function onGroupDrop(event, group) {
 function onCreateZoneDragOver(event) {
   if (!draggedStudent.value) return;
   event.preventDefault();
-  event.dataTransfer.dropEffect = 'move';
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
   dragOverCreateZone.value = true;
 }
 
-function onCreateZoneDragLeave() {
+function onCreateZoneDragLeave(event) {
+  if (event.currentTarget?.contains(event.relatedTarget)) return;
   dragOverCreateZone.value = false;
 }
 
@@ -329,7 +343,7 @@ function openCreateGroupModal(initialStudent = null) {
 
 function onCreateZoneDrop(event) {
   event.preventDefault();
-  const st = draggedStudent.value;
+  const st = resolveDraggedStudent(event);
   dragOverCreateZone.value = false;
   draggedStudent.value = null;
   if (st) {
@@ -817,7 +831,7 @@ onMounted(loadData);
             draggable="true"
             @dragstart="onStudentDragStart($event, st)"
             @dragend="onStudentDragEnd"
-            class="bg-white rounded-xl border border-amber-200/80 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 cursor-grab active:cursor-grabbing hover:border-indigo-300 hover:shadow-xs transition"
+            class="bg-white rounded-xl border border-amber-200/80 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 cursor-grab active:cursor-grabbing select-none hover:border-indigo-300 hover:shadow-xs transition"
             :class="draggedStudent?.id === st.id ? 'opacity-50 ring-2 ring-indigo-300' : ''"
           >
             <div class="flex items-center gap-2 min-w-0">
@@ -884,11 +898,11 @@ onMounted(loadData);
         </span>
       </div>
 
-      <!-- Dropzone Buat Kelompok Baru (muncul saat ada kelas / drag mahasiswa) -->
+      <!-- Dropzone Buat Kelompok Baru (selalu tersedia saat ada kelas) -->
       <div
-        v-if="classes.length > 0 && (unassignedStudents.length > 0 || draggedStudent)"
+        v-if="classes.length > 0"
         @dragover="onCreateZoneDragOver"
-        @dragleave="onCreateZoneDragLeave"
+        @dragleave="onCreateZoneDragLeave($event)"
         @drop="onCreateZoneDrop"
         @click="openCreateGroupModal()"
         class="rounded-2xl border-2 border-dashed p-5 text-center transition cursor-pointer flex flex-col sm:flex-row items-center justify-center gap-3"
@@ -911,11 +925,11 @@ onMounted(loadData);
             {{
               dragOverCreateZone
                 ? `Lepaskan untuk membuat kelompok baru bersama ${draggedStudent?.name}`
-                : 'Tarik Mahasiswa "No Group" ke Sini untuk Buat Kelompok Baru'
+                : 'Tarik Mahasiswa ke Sini untuk Buat Kelompok Baru'
             }}
           </div>
           <p class="text-xs opacity-75">
-            Atau klik kotak ini untuk langsung membuat kelompok baru dari mahasiswa yang belum punya kelompok.
+            Tarik chip mahasiswa (dari No Group maupun kelompok lain) ke kotak ini atau ke kartu kelompok tujuan, atau klik di sini untuk buat kelompok baru.
           </p>
         </div>
       </div>
@@ -935,13 +949,15 @@ onMounted(loadData);
           v-for="g in filteredGroups"
           :key="g.id"
           @dragover="onGroupDragOver($event, g)"
-          @dragleave="onGroupDragLeave(g)"
+          @dragleave="onGroupDragLeave($event, g)"
           @drop="onGroupDrop($event, g)"
           class="bg-white rounded-2xl border-2 p-5 shadow-xs transition flex flex-col justify-between gap-4"
           :class="
             dragOverGroupId === g.id
               ? 'border-emerald-500 bg-emerald-50/60 ring-2 ring-emerald-200 scale-[1.01]'
-              : draggedStudent && Number(draggedStudent.class_id) === Number(g.class_id)
+              : draggedStudent &&
+                  Number(draggedStudent.class_id) === Number(g.class_id) &&
+                  Number(draggedStudent.group_id) !== Number(g.id)
                 ? 'border-dashed border-indigo-300'
                 : g.status === 'presenting'
                   ? 'border-indigo-500 ring-2 ring-indigo-100'
@@ -987,13 +1003,19 @@ onMounted(loadData);
 
             <p class="text-sm font-medium text-slate-700">{{ g.topic }}</p>
 
-            <!-- Daftar Mahasiswa -->
+            <!-- Daftar Mahasiswa (Semua chip bisa di-drag & drop ke kelompok lain / Buat Kelompok Baru) -->
             <div v-if="g.students && g.students.length > 0" class="flex flex-wrap gap-1.5 pt-1">
               <span
                 v-for="st in g.students"
                 :key="st.id"
-                class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-50 border border-slate-200 text-[11px] text-slate-700"
+                draggable="true"
+                @dragstart="onStudentDragStart($event, { ...st, class_id: g.class_id, class_name: g.class_name, group_id: g.id })"
+                @dragend="onStudentDragEnd"
+                class="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-slate-50 hover:bg-indigo-50 border border-slate-200 hover:border-indigo-300 text-[11px] text-slate-700 cursor-grab active:cursor-grabbing select-none transition"
+                :class="draggedStudent?.id === st.id ? 'opacity-40 ring-2 ring-indigo-300' : ''"
+                title="Tarik untuk memindahkan mahasiswa ke kelompok lain atau buat kelompok baru"
               >
+                <GripVertical class="w-3 h-3 text-slate-300 shrink-0" />
                 <span class="font-mono text-slate-400">{{ st.nim }}</span>
                 <span class="font-semibold">{{ st.name }}</span>
               </span>
