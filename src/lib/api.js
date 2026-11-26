@@ -35,10 +35,19 @@ export const api = {
   getHealth: () => request('/health'),
   getActiveSession: () => request('/active-session'),
 
-  // Auth Dosen (Admin)
-  adminLogin: (password) =>
-    request('/admin/login', { method: 'POST', body: JSON.stringify({ password }) }),
+  // Auth & User Management Dosen (Admin)
+  adminLogin: (username, password) =>
+    request('/admin/login', {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+    }),
   verifyAdmin: () => request('/admin/verify'),
+  getAdminUsers: () => request('/admin/users'),
+  createAdminUser: (payload) =>
+    request('/admin/users', { method: 'POST', body: JSON.stringify(payload) }),
+  updateAdminUser: (id, payload) =>
+    request(`/admin/users/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+  deleteAdminUser: (id) => request(`/admin/users/${id}`, { method: 'DELETE' }),
 
   // Dashboard & Filter per Kelas
   getDashboard: (classId = '') =>

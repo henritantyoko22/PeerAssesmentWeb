@@ -12,13 +12,16 @@ import {
   Users,
   ExternalLink,
   ArrowLeft,
+  User,
 } from 'lucide-vue-next';
 import { api, getAdminToken, setAdminToken, clearAdminToken } from './lib/api';
 
 const route = useRoute();
 const dbStatus = ref({ loaded: false, neon: false });
 const isAdmin = ref(false);
+const adminUser = ref(null);
 const checkingAdmin = ref(true);
+const usernameInput = ref('admin');
 const passwordInput = ref('');
 const loginError = ref('');
 const loginLoading = ref(false);
@@ -34,15 +37,18 @@ async function checkAdmin() {
   checkingAdmin.value = true;
   if (!getAdminToken()) {
     isAdmin.value = false;
+    adminUser.value = null;
     checkingAdmin.value = false;
     return;
   }
   try {
     const res = await api.verifyAdmin();
     isAdmin.value = Boolean(res.authenticated);
+    adminUser.value = res.user || null;
     if (!res.authenticated) clearAdminToken();
   } catch {
     isAdmin.value = false;
+    adminUser.value = null;
   } finally {
     checkingAdmin.value = false;
   }
@@ -52,12 +58,13 @@ async function handleLogin() {
   loginError.value = '';
   loginLoading.value = true;
   try {
-    const res = await api.adminLogin(passwordInput.value);
+    const res = await api.adminLogin(usernameInput.value.trim(), passwordInput.value);
     setAdminToken(res.token);
     isAdmin.value = true;
+    adminUser.value = res.user || null;
     passwordInput.value = '';
   } catch (err) {
-    loginError.value = err.message || 'Password salah.';
+    loginError.value = err.message || 'Username atau password salah.';
   } finally {
     loginLoading.value = false;
   }
@@ -66,11 +73,14 @@ async function handleLogin() {
 function handleLogout() {
   clearAdminToken();
   isAdmin.value = false;
+  adminUser.value = null;
 }
 
 provide('adminAuth', {
   isAdmin,
+  adminUser,
   logout: handleLogout,
+  refreshAdmin: checkAdmin,
 });
 
 onMounted(async () => {
@@ -148,7 +158,24 @@ onMounted(async () => {
         <form @submit.prevent="handleLogin" class="space-y-4">
           <div>
             <label class="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-1.5">
-              Password Dosen
+              Username
+            </label>
+            <div class="relative">
+              <User class="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                v-model="usernameInput"
+                type="text"
+                required
+                autocomplete="username"
+                placeholder="admin"
+                class="w-full pl-10 pr-4 py-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label class="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+              Password
             </label>
             <div class="relative">
               <Lock class="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -157,12 +184,13 @@ onMounted(async () => {
                 type="password"
                 required
                 autofocus
+                autocomplete="current-password"
                 placeholder="Masukkan password admin..."
                 class="w-full pl-10 pr-4 py-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
               />
             </div>
             <p class="text-[11px] text-slate-400 mt-1.5">
-              Default: <code class="bg-slate-100 text-slate-700 px-1.5 py-0.5 rounded font-mono">admin123</code>
+              Default: <code class="bg-slate-100 text-slate-700 px-1.5 py-0.5 rounded font-mono">admin</code> / <code class="bg-slate-100 text-slate-700 px-1.5 py-0.5 rounded font-mono">admin123</code>
             </p>
           </div>
 
@@ -253,6 +281,14 @@ onMounted(async () => {
               <ExternalLink class="w-3.5 h-3.5" />
               <span>Form Mahasiswa</span>
             </RouterLink>
+
+            <span
+              v-if="adminUser?.username"
+              class="hidden xl:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-800 text-slate-300 text-xs font-semibold"
+            >
+              <User class="w-3.5 h-3.5 text-indigo-400" />
+              <span>{{ adminUser.username }}</span>
+            </span>
 
             <button
               @click="handleLogout"

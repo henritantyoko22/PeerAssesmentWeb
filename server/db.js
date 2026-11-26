@@ -1,4 +1,5 @@
 import dotenv from 'dotenv';
+import crypto from 'crypto';
 import { neon } from '@neondatabase/serverless';
 
 dotenv.config();
@@ -6,11 +7,87 @@ dotenv.config();
 const databaseUrl = (process.env.DATABASE_URL || '').trim();
 export const isNeonConfigured = Boolean(databaseUrl && databaseUrl.startsWith('postgres'));
 export const ADMIN_PASSWORD = (process.env.ADMIN_PASSWORD || 'admin123').trim();
+export const SESSION_SECRET = (
+  process.env.SESSION_SECRET || `${ADMIN_PASSWORD}:peerscore-jwt-secret`
+).trim();
 
 export const sql = isNeonConfigured ? neon(databaseUrl) : null;
 
+export function hashPassword(password) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(String(password), salt, 64).toString('hex');
+  return `${salt}:${derived}`;
+}
+
+export function verifyPassword(password, storedHash) {
+  if (!storedHash || !storedHash.includes(':')) return false;
+  const [salt, keyHex] = storedHash.split(':');
+  const derived = crypto.scryptSync(String(password), salt, 64);
+  const keyBuf = Buffer.from(keyHex, 'hex');
+  if (derived.length !== keyBuf.length) return false;
+  return crypto.timingSafeEqual(derived, keyBuf);
+}
+
+export function signAdminToken(user) {
+  const payload = Buffer.from(
+    JSON.stringify({
+      id: Number(user.id),
+      username: user.username,
+      full_name: user.full_name || '',
+      exp: Date.now() + 1000 * 60 * 60 * 24 * 7, // 7 hari
+    })
+  ).toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(payload)
+    .digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+export function verifyAdminToken(token) {
+  if (!token || !token.includes('.')) return null;
+  const [payload, sig] = token.split('.');
+  const expectedSig = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(payload)
+    .digest('base64url');
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+  try {
+    const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+    if (!data.exp || Date.now() > data.exp) return null;
+    return data;
+  } catch {
+    return null;
+  }
+}
+
 export async function ensureNeonTables() {
   if (!isNeonConfigured) return false;
+
+  // 0. Tabel admin_users (User Management Dosen / Admin)
+  await sql`
+    CREATE TABLE IF NOT EXISTS admin_users (
+      id SERIAL PRIMARY KEY,
+      username VARCHAR(80) NOT NULL UNIQUE,
+      full_name VARCHAR(120) NOT NULL DEFAULT '',
+      password_hash TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `;
+
+  // Seed admin default jika tabel masih kosong
+  const existingAdmins = await sql`SELECT id FROM admin_users LIMIT 1`;
+  if (existingAdmins.length === 0) {
+    await sql`
+      INSERT INTO admin_users (username, full_name, password_hash)
+      VALUES ('admin', 'Dosen Admin', ${hashPassword(ADMIN_PASSWORD)})
+      ON CONFLICT (username) DO NOTHING
+    `;
+  }
 
   // 1. Tabel classes (Kelas)
   await sql`
@@ -110,10 +187,20 @@ export async function ensureNeonTables() {
 
 // In-memory demo store (jika DATABASE_URL belum diatur di .env)
 const demoState = {
+  nextAdminId: 2,
   nextClassId: 3,
   nextGroupId: 5,
   nextStudentId: 13,
   nextAssessmentId: 6,
+  admin_users: [
+    {
+      id: 1,
+      username: 'admin',
+      full_name: 'Dosen Admin',
+      password_hash: hashPassword(ADMIN_PASSWORD),
+      created_at: new Date().toISOString(),
+    },
+  ],
   classes: [
     {
       id: 1,

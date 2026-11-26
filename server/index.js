@@ -9,6 +9,10 @@ import {
   ADMIN_PASSWORD,
   ensureNeonTables,
   getDemoState,
+  hashPassword,
+  verifyPassword,
+  signAdminToken,
+  verifyAdminToken,
 } from './db.js';
 
 dotenv.config();
@@ -45,14 +49,43 @@ app.use('/api', async (_req, res, next) => {
 // HELPERS & MIDDLEWARE
 // ==========================================
 
-function requireAdmin(req, res, next) {
+async function requireAdmin(req, res, next) {
   const token = String(req.headers['x-admin-token'] || '').trim();
-  if (!token || token !== ADMIN_PASSWORD) {
+  if (!token) {
     return res.status(401).json({
       error: 'Akses khusus Dosen (Admin). Silakan masuk sebagai Admin terlebih dahulu.',
     });
   }
-  next();
+
+  const decoded = verifyAdminToken(token);
+  if (!decoded) {
+    return res.status(401).json({
+      error: 'Sesi login Admin sudah kedaluwarsa atau tidak valid. Silakan masuk kembali.',
+    });
+  }
+
+  try {
+    if (isNeonConfigured) {
+      const rows = await sql`
+        SELECT id, username, full_name FROM admin_users WHERE id = ${decoded.id}
+      `;
+      if (rows.length === 0) {
+        return res.status(401).json({ error: 'Akun admin tidak ditemukan.' });
+      }
+      req.adminUser = rows[0];
+    } else {
+      const demo = getDemoState();
+      const found = demo.admin_users.find((u) => u.id === decoded.id);
+      if (!found) {
+        return res.status(401).json({ error: 'Akun admin tidak ditemukan.' });
+      }
+      req.adminUser = { id: found.id, username: found.username, full_name: found.full_name };
+    }
+    next();
+  } catch (err) {
+    console.error('requireAdmin error:', err);
+    res.status(500).json({ error: 'Gagal memverifikasi sesi admin.' });
+  }
 }
 
 function calculateWeightedScore(materi, penyampaian, visual) {
@@ -307,20 +340,273 @@ function buildDashboardData(classes, groups, students, assessments, filterClassI
 }
 
 // ==========================================
-// AUTH ROUTES (DOSEN / ADMIN)
+// AUTH & USER MANAGEMENT ROUTES (DOSEN / ADMIN)
 // ==========================================
 
-app.post('/api/admin/login', (req, res) => {
-  const password = String(req.body.password || '').trim();
-  if (password !== ADMIN_PASSWORD) {
-    return res.status(401).json({ error: 'Password Admin (Dosen) salah.' });
+app.post('/api/admin/login', async (req, res) => {
+  try {
+    const username = String(req.body.username || 'admin').trim().toLowerCase();
+    const password = String(req.body.password || '');
+
+    if (!username || !password) {
+      return res.status(400).json({ error: 'Username dan password wajib diisi.' });
+    }
+
+    let user = null;
+    if (isNeonConfigured) {
+      const rows = await sql`
+        SELECT * FROM admin_users WHERE LOWER(TRIM(username)) = ${username}
+      `;
+      user = rows[0] || null;
+    } else {
+      const demo = getDemoState();
+      user =
+        demo.admin_users.find((u) => u.username.trim().toLowerCase() === username) ||
+        null;
+    }
+
+    if (!user || !verifyPassword(password, user.password_hash)) {
+      return res.status(401).json({ error: 'Username atau password Admin salah.' });
+    }
+
+    const safeUser = {
+      id: Number(user.id),
+      username: user.username,
+      full_name: user.full_name || '',
+    };
+    const token = signAdminToken(safeUser);
+    return res.json({ authenticated: true, token, user: safeUser });
+  } catch (err) {
+    console.error('POST /api/admin/login error:', err);
+    res.status(500).json({ error: 'Gagal melakukan login admin.', detail: err.message });
   }
-  return res.json({ authenticated: true, token: ADMIN_PASSWORD });
 });
 
-app.get('/api/admin/verify', (req, res) => {
-  const token = String(req.headers['x-admin-token'] || '').trim();
-  res.json({ authenticated: Boolean(token && token === ADMIN_PASSWORD) });
+app.get('/api/admin/verify', async (req, res) => {
+  try {
+    const token = String(req.headers['x-admin-token'] || '').trim();
+    const decoded = verifyAdminToken(token);
+    if (!decoded) return res.json({ authenticated: false, user: null });
+
+    if (isNeonConfigured) {
+      const rows = await sql`
+        SELECT id, username, full_name FROM admin_users WHERE id = ${decoded.id}
+      `;
+      if (rows.length === 0) return res.json({ authenticated: false, user: null });
+      return res.json({ authenticated: true, user: rows[0] });
+    }
+
+    const demo = getDemoState();
+    const found = demo.admin_users.find((u) => u.id === decoded.id);
+    if (!found) return res.json({ authenticated: false, user: null });
+    return res.json({
+      authenticated: true,
+      user: { id: found.id, username: found.username, full_name: found.full_name },
+    });
+  } catch {
+    res.json({ authenticated: false, user: null });
+  }
+});
+
+app.get('/api/admin/users', requireAdmin, async (_req, res) => {
+  try {
+    if (isNeonConfigured) {
+      const rows = await sql`
+        SELECT id, username, full_name, created_at
+        FROM admin_users
+        ORDER BY id ASC
+      `;
+      return res.json({ users: rows });
+    }
+
+    const demo = getDemoState();
+    return res.json({
+      users: demo.admin_users.map(({ id, username, full_name, created_at }) => ({
+        id,
+        username,
+        full_name,
+        created_at,
+      })),
+    });
+  } catch (err) {
+    console.error('GET /api/admin/users error:', err);
+    res.status(500).json({ error: 'Gagal memuat daftar user admin.', detail: err.message });
+  }
+});
+
+app.post('/api/admin/users', requireAdmin, async (req, res) => {
+  try {
+    const username = String(req.body.username || '').trim();
+    const full_name = String(req.body.full_name || '').trim();
+    const password = String(req.body.password || '');
+
+    if (!username || username.length < 3 || /\s/.test(username)) {
+      return res.status(400).json({
+        error: 'Username minimal 3 karakter dan tidak boleh mengandung spasi.',
+      });
+    }
+    if (!password || password.length < 4) {
+      return res.status(400).json({ error: 'Password minimal 4 karakter.' });
+    }
+
+    const password_hash = hashPassword(password);
+
+    if (isNeonConfigured) {
+      const existing = await sql`
+        SELECT id FROM admin_users WHERE LOWER(TRIM(username)) = LOWER(TRIM(${username}))
+      `;
+      if (existing.length > 0) {
+        return res.status(409).json({ error: `Username "${username}" sudah digunakan.` });
+      }
+      const rows = await sql`
+        INSERT INTO admin_users (username, full_name, password_hash)
+        VALUES (${username}, ${full_name}, ${password_hash})
+        RETURNING id, username, full_name, created_at
+      `;
+      return res.status(201).json({ user: rows[0] });
+    }
+
+    const demo = getDemoState();
+    if (demo.admin_users.some((u) => u.username.toLowerCase() === username.toLowerCase())) {
+      return res.status(409).json({ error: `Username "${username}" sudah digunakan.` });
+    }
+    const created = {
+      id: demo.nextAdminId++,
+      username,
+      full_name,
+      password_hash,
+      created_at: new Date().toISOString(),
+    };
+    demo.admin_users.push(created);
+    return res.status(201).json({
+      user: {
+        id: created.id,
+        username: created.username,
+        full_name: created.full_name,
+        created_at: created.created_at,
+      },
+    });
+  } catch (err) {
+    if (err.code === '23505') {
+      return res.status(409).json({ error: 'Username sudah digunakan.' });
+    }
+    console.error('POST /api/admin/users error:', err);
+    res.status(500).json({ error: 'Gagal menambahkan user admin.', detail: err.message });
+  }
+});
+
+app.patch('/api/admin/users/:id', requireAdmin, async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) return res.status(400).json({ error: 'ID user tidak valid.' });
+
+    const { username, full_name, password } = req.body;
+    if (username !== undefined) {
+      const trimmed = String(username).trim();
+      if (!trimmed || trimmed.length < 3 || /\s/.test(trimmed)) {
+        return res.status(400).json({
+          error: 'Username minimal 3 karakter dan tidak boleh mengandung spasi.',
+        });
+      }
+    }
+    if (password !== undefined && password !== '' && String(password).length < 4) {
+      return res.status(400).json({ error: 'Password baru minimal 4 karakter.' });
+    }
+
+    if (isNeonConfigured) {
+      const existing = await sql`SELECT * FROM admin_users WHERE id = ${id}`;
+      if (existing.length === 0) return res.status(404).json({ error: 'User admin tidak ditemukan.' });
+
+      const current = existing[0];
+      const nextUsername = username !== undefined ? String(username).trim() : current.username;
+      const nextFullName = full_name !== undefined ? String(full_name).trim() : current.full_name;
+      const nextHash =
+        password !== undefined && password !== ''
+          ? hashPassword(password)
+          : current.password_hash;
+
+      const conflict = await sql`
+        SELECT id FROM admin_users
+        WHERE LOWER(TRIM(username)) = LOWER(TRIM(${nextUsername})) AND id <> ${id}
+      `;
+      if (conflict.length > 0) {
+        return res.status(409).json({ error: `Username "${nextUsername}" sudah digunakan.` });
+      }
+
+      const updated = await sql`
+        UPDATE admin_users
+        SET username = ${nextUsername}, full_name = ${nextFullName}, password_hash = ${nextHash}
+        WHERE id = ${id}
+        RETURNING id, username, full_name, created_at
+      `;
+      return res.json({ user: updated[0] });
+    }
+
+    const demo = getDemoState();
+    const user = demo.admin_users.find((u) => u.id === id);
+    if (!user) return res.status(404).json({ error: 'User admin tidak ditemukan.' });
+
+    const nextUsername = username !== undefined ? String(username).trim() : user.username;
+    if (
+      demo.admin_users.some(
+        (u) => u.id !== id && u.username.toLowerCase() === nextUsername.toLowerCase()
+      )
+    ) {
+      return res.status(409).json({ error: `Username "${nextUsername}" sudah digunakan.` });
+    }
+    user.username = nextUsername;
+    if (full_name !== undefined) user.full_name = String(full_name).trim();
+    if (password !== undefined && password !== '') {
+      user.password_hash = hashPassword(password);
+    }
+
+    return res.json({
+      user: {
+        id: user.id,
+        username: user.username,
+        full_name: user.full_name,
+        created_at: user.created_at,
+      },
+    });
+  } catch (err) {
+    console.error('PATCH /api/admin/users/:id error:', err);
+    res.status(500).json({ error: 'Gagal memperbarui user admin.', detail: err.message });
+  }
+});
+
+app.delete('/api/admin/users/:id', requireAdmin, async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) return res.status(400).json({ error: 'ID user tidak valid.' });
+
+    if (Number(req.adminUser.id) === id) {
+      return res.status(400).json({
+        error: 'Kamu tidak bisa menghapus akun admin yang sedang kamu gunakan untuk login.',
+      });
+    }
+
+    if (isNeonConfigured) {
+      const countRows = await sql`SELECT COUNT(*)::int AS cnt FROM admin_users`;
+      if ((countRows[0]?.cnt || 0) <= 1) {
+        return res.status(400).json({ error: 'Minimal harus tersisa 1 akun admin.' });
+      }
+      const deleted = await sql`DELETE FROM admin_users WHERE id = ${id} RETURNING id`;
+      if (deleted.length === 0) return res.status(404).json({ error: 'User admin tidak ditemukan.' });
+      return res.json({ deleted: true, id });
+    }
+
+    const demo = getDemoState();
+    if (demo.admin_users.length <= 1) {
+      return res.status(400).json({ error: 'Minimal harus tersisa 1 akun admin.' });
+    }
+    const idx = demo.admin_users.findIndex((u) => u.id === id);
+    if (idx === -1) return res.status(404).json({ error: 'User admin tidak ditemukan.' });
+    demo.admin_users.splice(idx, 1);
+    return res.json({ deleted: true, id });
+  } catch (err) {
+    console.error('DELETE /api/admin/users/:id error:', err);
+    res.status(500).json({ error: 'Gagal menghapus user admin.', detail: err.message });
+  }
 });
 
 // ==========================================

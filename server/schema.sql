@@ -1,6 +1,14 @@
 -- Schema Database Peer Assessment (Multi-Kelas, Mahasiswa, Kelompok, & Penilaian)
 -- Untuk Neon Console (PostgreSQL)
 
+CREATE TABLE IF NOT EXISTS admin_users (
+  id SERIAL PRIMARY KEY,
+  username VARCHAR(80) NOT NULL UNIQUE,
+  full_name VARCHAR(120) NOT NULL DEFAULT '',
+  password_hash TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 CREATE TABLE IF NOT EXISTS classes (
   id SERIAL PRIMARY KEY,
   name VARCHAR(100) NOT NULL UNIQUE,

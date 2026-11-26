@@ -19,15 +19,24 @@ import {
   UserPlus,
   GripVertical,
   FolderPlus,
+  KeyRound,
 } from 'lucide-vue-next';
 import { api } from '../lib/api';
 
 const adminAuth = inject('adminAuth');
 
-const activeTab = ref('manage'); // 'import' | 'manage'
+const activeTab = ref('manage'); // 'manage' | 'import' | 'users'
 const classes = ref([]);
 const groups = ref([]);
 const allStudents = ref([]);
+const adminUsers = ref([]);
+const loadingUsers = ref(false);
+const newAdminForm = ref({ username: '', full_name: '', password: '' });
+const savingNewAdmin = ref(false);
+const editingAdmin = ref(null);
+const editAdminForm = ref({ username: '', full_name: '', password: '' });
+const savingEditAdmin = ref(false);
+const editAdminError = ref('');
 const assignTarget = ref({}); // { [studentId]: groupId }
 const assigningId = ref(null);
 const selectedClassId = ref('');
@@ -559,6 +568,103 @@ async function handleDeleteClass(cls) {
   }
 }
 
+async function loadAdminUsers() {
+  loadingUsers.value = true;
+  try {
+    const res = await api.getAdminUsers();
+    adminUsers.value = res.users || [];
+  } catch (err) {
+    error.value = err.message || 'Gagal memuat daftar user admin.';
+  } finally {
+    loadingUsers.value = false;
+  }
+}
+
+watch(activeTab, (tab) => {
+  if (tab === 'users') {
+    loadAdminUsers();
+  }
+});
+
+async function handleCreateAdminUser() {
+  error.value = '';
+  success.value = '';
+  if (!newAdminForm.value.username.trim() || !newAdminForm.value.password) {
+    error.value = 'Username dan password wajib diisi.';
+    return;
+  }
+  savingNewAdmin.value = true;
+  try {
+    await api.createAdminUser({
+      username: newAdminForm.value.username.trim(),
+      full_name: newAdminForm.value.full_name.trim(),
+      password: newAdminForm.value.password,
+    });
+    success.value = `Akun admin "${newAdminForm.value.username.trim()}" berhasil ditambahkan.`;
+    newAdminForm.value = { username: '', full_name: '', password: '' };
+    await loadAdminUsers();
+  } catch (err) {
+    error.value = err.message || 'Gagal menambahkan akun admin.';
+  } finally {
+    savingNewAdmin.value = false;
+  }
+}
+
+function openEditAdminModal(u) {
+  editingAdmin.value = u;
+  editAdminError.value = '';
+  editAdminForm.value = {
+    username: u.username,
+    full_name: u.full_name || '',
+    password: '',
+  };
+}
+
+function closeEditAdminModal() {
+  editingAdmin.value = null;
+  editAdminError.value = '';
+}
+
+async function handleSaveEditAdmin() {
+  editAdminError.value = '';
+  if (!editAdminForm.value.username.trim()) {
+    editAdminError.value = 'Username wajib diisi.';
+    return;
+  }
+  savingEditAdmin.value = true;
+  try {
+    const payload = {
+      username: editAdminForm.value.username.trim(),
+      full_name: editAdminForm.value.full_name.trim(),
+    };
+    if (editAdminForm.value.password) {
+      payload.password = editAdminForm.value.password;
+    }
+    await api.updateAdminUser(editingAdmin.value.id, payload);
+    success.value = `Akun admin "${payload.username}" berhasil diperbarui.`;
+    closeEditAdminModal();
+    await loadAdminUsers();
+    if (adminAuth.refreshAdmin) await adminAuth.refreshAdmin();
+  } catch (err) {
+    editAdminError.value = err.message || 'Gagal memperbarui akun admin.';
+  } finally {
+    savingEditAdmin.value = false;
+  }
+}
+
+async function handleDeleteAdminUser(u) {
+  if (!confirm(`Hapus akun admin "${u.username}"?`)) return;
+  error.value = '';
+  success.value = '';
+  try {
+    await api.deleteAdminUser(u.id);
+    success.value = `Akun admin "${u.username}" berhasil dihapus.`;
+    await loadAdminUsers();
+  } catch (err) {
+    error.value = err.message;
+  }
+}
+
 onMounted(loadData);
 </script>
 
@@ -603,6 +709,18 @@ onMounted(loadData);
         >
           <FileJson class="w-4 h-4" />
           <span>Import JSON</span>
+        </button>
+        <button
+          @click="activeTab = 'users'"
+          class="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-bold transition cursor-pointer"
+          :class="
+            activeTab === 'users'
+              ? 'bg-white text-indigo-600 shadow-xs'
+              : 'text-slate-600 hover:text-slate-900'
+          "
+        >
+          <KeyRound class="w-4 h-4" />
+          <span>User Admin</span>
         </button>
       </div>
     </div>
@@ -730,6 +848,128 @@ onMounted(loadData);
     }
   ]
 }</pre>
+      </div>
+    </div>
+
+    <!-- TAB 3: USER MANAGEMENT ADMIN (USERNAME & PASSWORD) -->
+    <div v-else-if="activeTab === 'users'" class="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
+      <!-- Form Tambah Admin Baru -->
+      <form
+        @submit.prevent="handleCreateAdminUser"
+        class="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-5 space-y-4"
+      >
+        <div class="flex items-center gap-2">
+          <div class="w-8 h-8 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center">
+            <UserPlus class="w-4 h-4" />
+          </div>
+          <div>
+            <h2 class="font-extrabold text-slate-900 text-sm">Tambah User Admin</h2>
+            <p class="text-[11px] text-slate-500">Buat akun dosen/admin baru</p>
+          </div>
+        </div>
+
+        <div>
+          <label class="block text-xs font-bold text-slate-600 mb-1">Username *</label>
+          <input
+            v-model="newAdminForm.username"
+            type="text"
+            required
+            placeholder="Contoh: dosen_iot"
+            class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+          />
+          <p class="text-[11px] text-slate-400 mt-1">Minimal 3 karakter, tanpa spasi.</p>
+        </div>
+
+        <div>
+          <label class="block text-xs font-bold text-slate-600 mb-1">Nama Lengkap</label>
+          <input
+            v-model="newAdminForm.full_name"
+            type="text"
+            placeholder="Contoh: Dr. Budi Santoso"
+            class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+          />
+        </div>
+
+        <div>
+          <label class="block text-xs font-bold text-slate-600 mb-1">Password *</label>
+          <input
+            v-model="newAdminForm.password"
+            type="password"
+            required
+            minlength="4"
+            placeholder="Minimal 4 karakter..."
+            class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+          />
+        </div>
+
+        <button
+          type="submit"
+          :disabled="savingNewAdmin"
+          class="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-bold text-sm transition cursor-pointer"
+        >
+          <Plus class="w-4 h-4" />
+          <span>{{ savingNewAdmin ? 'Menyimpan...' : 'Tambah Akun Admin' }}</span>
+        </button>
+      </form>
+
+      <!-- Daftar Akun Admin -->
+      <div class="lg:col-span-2 bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
+        <div class="p-5 border-b border-slate-100">
+          <h2 class="font-extrabold text-slate-900">Daftar Akun Admin (Dosen)</h2>
+          <p class="text-xs text-slate-500 mt-0.5">
+            Kelola username, nama, dan reset password admin yang memiliki akses ke Portal Dosen.
+          </p>
+        </div>
+
+        <div v-if="loadingUsers" class="p-8 text-center text-sm text-slate-400">
+          Memuat daftar akun admin...
+        </div>
+        <div v-else-if="adminUsers.length === 0" class="p-8 text-center text-sm text-slate-500">
+          Belum ada akun admin terdaftar.
+        </div>
+        <div v-else class="divide-y divide-slate-100">
+          <div
+            v-for="u in adminUsers"
+            :key="u.id"
+            class="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/70 transition"
+          >
+            <div class="space-y-0.5">
+              <div class="flex items-center gap-2">
+                <span class="font-extrabold text-slate-900 text-sm font-mono">{{ u.username }}</span>
+                <span
+                  v-if="adminAuth.adminUser?.value?.id === u.id"
+                  class="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700 text-[10px] font-bold"
+                >
+                  Akun Aktif Kamu
+                </span>
+              </div>
+              <div class="text-xs text-slate-600">{{ u.full_name || 'Dosen / Admin' }}</div>
+              <div class="text-[11px] text-slate-400">
+                Dibuat: {{ new Date(u.created_at).toLocaleString('id-ID') }}
+              </div>
+            </div>
+
+            <div class="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                @click="openEditAdminModal(u)"
+                class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold transition cursor-pointer"
+              >
+                <KeyRound class="w-3.5 h-3.5" />
+                <span>Edit / Ganti Password</span>
+              </button>
+              <button
+                type="button"
+                :disabled="adminAuth.adminUser?.value?.id === u.id || adminUsers.length <= 1"
+                @click="handleDeleteAdminUser(u)"
+                class="p-2 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 disabled:opacity-30 disabled:cursor-not-allowed transition cursor-pointer"
+                title="Hapus akun admin"
+              >
+                <Trash2 class="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -1390,6 +1630,95 @@ onMounted(loadData);
             >
               <FolderPlus class="w-4 h-4" />
               <span>{{ creatingGroup ? 'Membuat...' : 'Buat Kelompok' }}</span>
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- =================================================== -->
+    <!-- MODAL EDIT USER ADMIN & GANTI PASSWORD              -->
+    <!-- =================================================== -->
+    <div
+      v-if="editingAdmin"
+      class="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
+      @click.self="closeEditAdminModal"
+    >
+      <div class="bg-white rounded-2xl shadow-2xl max-w-md w-full overflow-hidden">
+        <div class="p-5 border-b border-slate-100 flex items-center justify-between gap-3">
+          <div class="flex items-center gap-2.5">
+            <div class="w-9 h-9 rounded-xl bg-indigo-100 text-indigo-700 flex items-center justify-center">
+              <KeyRound class="w-5 h-5" />
+            </div>
+            <div>
+              <h3 class="text-base font-extrabold text-slate-900">Edit User Admin</h3>
+              <p class="text-xs text-slate-500">Ubah username, nama, atau password</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            @click="closeEditAdminModal"
+            class="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+          >
+            <X class="w-5 h-5" />
+          </button>
+        </div>
+
+        <form @submit.prevent="handleSaveEditAdmin" class="p-5 space-y-4">
+          <div
+            v-if="editAdminError"
+            class="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold"
+          >
+            {{ editAdminError }}
+          </div>
+
+          <div>
+            <label class="block text-xs font-bold text-slate-600 mb-1">Username *</label>
+            <input
+              v-model="editAdminForm.username"
+              type="text"
+              required
+              class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            />
+          </div>
+
+          <div>
+            <label class="block text-xs font-bold text-slate-600 mb-1">Nama Lengkap</label>
+            <input
+              v-model="editAdminForm.full_name"
+              type="text"
+              class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            />
+          </div>
+
+          <div>
+            <label class="block text-xs font-bold text-slate-600 mb-1">
+              Password Baru <span class="font-normal text-slate-400">(kosongkan jika tidak ingin mengubah)</span>
+            </label>
+            <input
+              v-model="editAdminForm.password"
+              type="password"
+              minlength="4"
+              placeholder="Masukkan password baru..."
+              class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            />
+          </div>
+
+          <div class="pt-3 border-t border-slate-100 flex items-center justify-end gap-2">
+            <button
+              type="button"
+              @click="closeEditAdminModal"
+              class="px-4 py-2.5 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-bold transition cursor-pointer"
+            >
+              Batal
+            </button>
+            <button
+              type="submit"
+              :disabled="savingEditAdmin"
+              class="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold transition cursor-pointer"
+            >
+              <Save class="w-4 h-4" />
+              <span>{{ savingEditAdmin ? 'Menyimpan...' : 'Simpan Perubahan' }}</span>
             </button>
           </div>
         </form>
