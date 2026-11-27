@@ -279,7 +279,7 @@ onMounted(loadDashboard);
             </span>
           </div>
           <h2 class="text-xl sm:text-2xl font-extrabold">
-            {{ pg.name }} — {{ pg.topic }}
+            {{ pg.name }}
           </h2>
           <p class="text-sm text-slate-300">
             Anggota: {{ pg.members || 'Belum diisi' }} ·
@@ -311,20 +311,17 @@ onMounted(loadDashboard);
             <Trophy class="w-5 h-5 text-amber-200" />
           </div>
         </div>
-        <div v-if="summary.highest_group" class="mt-4">
-          <div class="text-3xl font-extrabold tracking-tight">
+        <div v-if="summary.highest_group" class="mt-4 space-y-1.5">
+          <div class="font-extrabold text-lg leading-snug break-words">
+            {{ summary.highest_group.name }}
+          </div>
+          <div v-if="!selectedClassId" class="text-xs font-semibold text-emerald-100">
+            Kelas {{ summary.highest_group.class_name }}
+          </div>
+          <div class="text-3xl font-extrabold tracking-tight pt-1">
             {{ formatScore(summary.highest_group.avg_total) }}
           </div>
-          <div class="font-bold text-base mt-1 truncate">
-            {{ summary.highest_group.name }}
-            <span v-if="!selectedClassId" class="text-xs font-medium text-emerald-100">
-              · {{ summary.highest_group.class_name }}
-            </span>
-          </div>
-          <div class="text-xs text-emerald-100 truncate">
-            {{ summary.highest_group.topic }}
-          </div>
-          <div class="text-xs text-emerald-100/90 mt-2">
+          <div class="text-xs text-emerald-100/90">
             Dari {{ summary.highest_group.assessment_count }} penilai individu
           </div>
         </div>
@@ -345,20 +342,17 @@ onMounted(loadDashboard);
             <TrendingDown class="w-5 h-5 text-white" />
           </div>
         </div>
-        <div v-if="summary.lowest_group" class="mt-4">
-          <div class="text-3xl font-extrabold tracking-tight">
+        <div v-if="summary.lowest_group" class="mt-4 space-y-1.5">
+          <div class="font-extrabold text-lg leading-snug break-words">
+            {{ summary.lowest_group.name }}
+          </div>
+          <div v-if="!selectedClassId" class="text-xs font-semibold text-rose-100">
+            Kelas {{ summary.lowest_group.class_name }}
+          </div>
+          <div class="text-3xl font-extrabold tracking-tight pt-1">
             {{ formatScore(summary.lowest_group.avg_total) }}
           </div>
-          <div class="font-bold text-base mt-1 truncate">
-            {{ summary.lowest_group.name }}
-            <span v-if="!selectedClassId" class="text-xs font-medium text-rose-100">
-              · {{ summary.lowest_group.class_name }}
-            </span>
-          </div>
-          <div class="text-xs text-rose-100 truncate">
-            {{ summary.lowest_group.topic }}
-          </div>
-          <div class="text-xs text-rose-100/90 mt-2">
+          <div class="text-xs text-rose-100/90">
             Dari {{ summary.lowest_group.assessment_count }} penilai individu
           </div>
         </div>
@@ -436,8 +430,8 @@ onMounted(loadDashboard);
           class="group cursor-pointer"
           @click="openGroupDetail(g)"
         >
-          <div class="flex items-center justify-between text-sm mb-1.5 gap-2">
-            <div class="flex items-center gap-2 min-w-0">
+          <div class="flex items-start justify-between text-sm mb-1.5 gap-3">
+            <div class="flex items-center flex-wrap gap-2">
               <span
                 class="w-6 h-6 rounded-lg text-xs font-bold flex items-center justify-center shrink-0"
                 :class="
@@ -456,7 +450,7 @@ onMounted(loadDashboard);
               >
                 {{ g.class_name }}
               </span>
-              <span class="font-bold text-slate-800 truncate group-hover:text-indigo-600 transition">
+              <span class="font-extrabold text-slate-900 group-hover:text-indigo-600 transition">
                 {{ g.name }}
               </span>
               <span
@@ -474,9 +468,6 @@ onMounted(loadDashboard);
                 class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 text-[11px] font-bold shrink-0"
               >
                 Terendah
-              </span>
-              <span class="text-xs text-slate-400 truncate hidden sm:inline">
-                — {{ g.topic }}
               </span>
             </div>
             <div class="flex items-center gap-3 shrink-0">
@@ -514,7 +505,7 @@ onMounted(loadDashboard);
             <tr class="bg-slate-50/80 border-b border-slate-200/80 text-[11px] font-bold uppercase tracking-wider text-slate-500">
               <th class="py-3 px-4">#</th>
               <th v-if="!selectedClassId" class="py-3 px-4">Kelas</th>
-              <th class="py-3 px-4">Kelompok & Topik</th>
+              <th class="py-3 px-4">Nama Kelompok</th>
               <th class="py-3 px-4">Status</th>
               <th class="py-3 px-4 text-center">Penilai</th>
               <th class="py-3 px-4 text-center">Materi (35%)</th>
@@ -539,8 +530,8 @@ onMounted(loadDashboard);
                 </span>
               </td>
               <td class="py-3.5 px-4">
-                <div class="font-bold text-slate-900">{{ g.name }}</div>
-                <div class="text-xs text-slate-500 line-clamp-1">{{ g.topic }}</div>
+                <div class="font-extrabold text-slate-900">{{ g.name }}</div>
+                <div v-if="g.members" class="text-xs text-slate-500 mt-0.5">{{ g.members }}</div>
               </td>
               <td class="py-3.5 px-4">
                 <span
