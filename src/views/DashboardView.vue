@@ -427,57 +427,67 @@ onMounted(loadDashboard);
         <div
           v-for="(g, index) in groups"
           :key="g.id"
-          class="group cursor-pointer"
+          class="group cursor-pointer p-3 -mx-3 rounded-xl hover:bg-slate-50/90 transition"
           @click="openGroupDetail(g)"
         >
           <div class="flex items-start justify-between text-sm mb-1.5 gap-3">
-            <div class="flex items-center flex-wrap gap-2">
-              <span
-                class="w-6 h-6 rounded-lg text-xs font-bold flex items-center justify-center shrink-0"
-                :class="
-                  g.avg_total !== null && index === 0
-                    ? 'bg-emerald-100 text-emerald-700'
-                    : summary.lowest_group && g.id === summary.lowest_group.id && summary.scored_groups > 1
-                      ? 'bg-rose-100 text-rose-700'
-                      : 'bg-slate-100 text-slate-600'
-                "
-              >
-                {{ g.avg_total !== null ? index + 1 : '-' }}
-              </span>
-              <span
-                v-if="!selectedClassId"
-                class="px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 text-[11px] font-bold shrink-0"
-              >
-                {{ g.class_name }}
-              </span>
-              <span class="font-extrabold text-slate-900 group-hover:text-indigo-600 transition">
-                {{ g.name }}
-              </span>
-              <span
-                v-if="summary.highest_group && g.id === summary.highest_group.id"
-                class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 text-[11px] font-bold shrink-0"
-              >
-                Tertinggi
-              </span>
-              <span
-                v-else-if="
-                  summary.lowest_group &&
-                  g.id === summary.lowest_group.id &&
-                  summary.scored_groups > 1
-                "
-                class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 text-[11px] font-bold shrink-0"
-              >
-                Terendah
-              </span>
+            <div class="space-y-1 min-w-0">
+              <div class="flex items-center flex-wrap gap-2">
+                <span
+                  class="w-6 h-6 rounded-lg text-xs font-bold flex items-center justify-center shrink-0"
+                  :class="
+                    g.avg_total !== null && index === 0
+                      ? 'bg-emerald-100 text-emerald-700'
+                      : summary.lowest_group && g.id === summary.lowest_group.id && summary.scored_groups > 1
+                        ? 'bg-rose-100 text-rose-700'
+                        : 'bg-slate-100 text-slate-600'
+                  "
+                >
+                  {{ g.avg_total !== null ? index + 1 : '-' }}
+                </span>
+                <span
+                  v-if="!selectedClassId"
+                  class="px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 text-[11px] font-bold shrink-0"
+                >
+                  {{ g.class_name }}
+                </span>
+                <span class="font-extrabold text-slate-900 group-hover:text-indigo-600 transition">
+                  {{ g.name }}
+                </span>
+                <span
+                  v-if="summary.highest_group && g.id === summary.highest_group.id"
+                  class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 text-[11px] font-bold shrink-0"
+                >
+                  Tertinggi
+                </span>
+                <span
+                  v-else-if="
+                    summary.lowest_group &&
+                    g.id === summary.lowest_group.id &&
+                    summary.scored_groups > 1
+                  "
+                  class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 text-[11px] font-bold shrink-0"
+                >
+                  Terendah
+                </span>
+              </div>
+              <div class="pl-8 space-y-0.5">
+                <p v-if="g.topic" class="text-xs font-medium text-slate-700 line-clamp-1">
+                  Tema: {{ g.topic }}
+                </p>
+                <p v-if="g.members" class="text-[11px] text-slate-500">
+                  Anggota: {{ g.members }}
+                </p>
+              </div>
             </div>
-            <div class="flex items-center gap-3 shrink-0">
+            <div class="flex items-center gap-3 shrink-0 pt-0.5">
               <span class="text-xs text-slate-500">{{ g.assessment_count }} penilai</span>
               <span class="font-extrabold text-slate-900 w-14 text-right">
                 {{ formatScore(g.avg_total) }}
               </span>
             </div>
           </div>
-          <div class="w-full h-3 bg-slate-100 rounded-full overflow-hidden">
+          <div class="w-full h-3 bg-slate-100 rounded-full overflow-hidden mt-2">
             <div
               class="h-full rounded-full transition-all duration-500"
               :class="scoreColor(g.avg_total)"
@@ -529,9 +539,14 @@ onMounted(loadDashboard);
                   {{ g.class_name }}
                 </span>
               </td>
-              <td class="py-3.5 px-4">
+              <td class="py-3.5 px-4 max-w-md">
                 <div class="font-extrabold text-slate-900">{{ g.name }}</div>
-                <div v-if="g.members" class="text-xs text-slate-500 mt-0.5">{{ g.members }}</div>
+                <div v-if="g.topic" class="text-xs font-medium text-slate-700 line-clamp-1 mt-0.5">
+                  Tema: {{ g.topic }}
+                </div>
+                <div v-if="g.members" class="text-[11px] text-slate-500 mt-0.5">
+                  {{ g.members }}
+                </div>
               </td>
               <td class="py-3.5 px-4">
                 <span

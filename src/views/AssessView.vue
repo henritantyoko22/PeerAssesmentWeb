@@ -84,12 +84,37 @@ const isSelfGroup = computed(() => {
   return Number(selectedStudentObj.value.group_id) === Number(presentingGroup.value.id);
 });
 
+function sanitizeScoreInput(key, event, isBlur = false) {
+  const raw = event?.target?.value ?? form.value[key];
+  if (raw === '' || raw === null || raw === undefined) {
+    if (isBlur) {
+      form.value[key] = 0;
+    }
+    return;
+  }
+  let num = Number(raw);
+  if (!Number.isFinite(num)) {
+    num = 0;
+  }
+  if (num < 0) num = 0;
+  if (num > 100) num = 100;
+  form.value[key] = Math.round(num);
+  if (event?.target && String(event.target.value) !== String(form.value[key])) {
+    event.target.value = String(form.value[key]);
+  }
+}
+
 // Bobot: Materi 35%, Penyampaian 35%, Visual 30%
 const weightedTotal = computed(() => {
+  const clamp = (v) => {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return 0;
+    return Math.min(100, Math.max(0, n));
+  };
   const total =
-    Number(form.value.score_materi) * 0.35 +
-    Number(form.value.score_penyampaian) * 0.35 +
-    Number(form.value.score_visual) * 0.3;
+    clamp(form.value.score_materi) * 0.35 +
+    clamp(form.value.score_penyampaian) * 0.35 +
+    clamp(form.value.score_visual) * 0.3;
   return total.toFixed(2);
 });
 
@@ -197,6 +222,21 @@ async function handleSubmit() {
   if (isSelfGroup.value) {
     error.value = 'Kamu tidak bisa menilai kelompokmu sendiri.';
     return;
+  }
+
+  // Pastikan semua nilai berada dalam rentang 0 - 100
+  for (const item of criteria) {
+    const val = Number(form.value[item.key]);
+    if (
+      form.value[item.key] === '' ||
+      form.value[item.key] === null ||
+      !Number.isFinite(val) ||
+      val < 0 ||
+      val > 100
+    ) {
+      error.value = `Nilai ${item.label} harus berupa angka antara 0 sampai 100.`;
+      return;
+    }
   }
 
   submitting.value = true;
@@ -513,10 +553,14 @@ onMounted(loadActiveSession);
               <p class="text-xs text-slate-500 mt-0.5">{{ item.desc }}</p>
             </div>
             <input
-              v-model.number="form[item.key]"
+              :value="form[item.key]"
+              @input="sanitizeScoreInput(item.key, $event, false)"
+              @blur="sanitizeScoreInput(item.key, $event, true)"
               type="number"
+              inputmode="numeric"
               min="0"
               max="100"
+              step="1"
               class="w-20 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-center font-extrabold text-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-slate-900"
             />
           </div>

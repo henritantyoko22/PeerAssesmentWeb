@@ -187,8 +187,11 @@ function calculateWeightedScore(materi, penyampaian, visual) {
 }
 
 function validateScore(value, fieldName) {
+  if (value === '' || value === null || value === undefined) {
+    throw new Error(`Nilai ${fieldName} wajib diisi (0 sampai 100).`);
+  }
   const num = Number(value);
-  if (Number.isNaN(num) || num < 0 || num > 100) {
+  if (!Number.isFinite(num) || num < 0 || num > 100) {
     throw new Error(`Nilai ${fieldName} harus berupa angka antara 0 sampai 100.`);
   }
   return Number(num.toFixed(2));
