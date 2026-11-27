@@ -13,6 +13,7 @@ import {
   Users,
   Clock,
   RefreshCw,
+  Loader2,
 } from 'lucide-vue-next';
 import { api } from '../lib/api';
 
@@ -23,11 +24,14 @@ const alreadyScoredThisGroup = ref(false);
 // Searchable combobox state untuk Nama / NIM mahasiswa
 const studentSearch = ref('');
 const showStudentDropdown = ref(false);
+const studentSectionRef = ref(null);
 
 const loading = ref(true);
 const submitting = ref(false);
 const error = ref('');
-const successMsg = ref('');
+
+// Modal konfirmasi sukses yang jelas setelah submit
+const successModal = ref(null); // { groupName, className, assessorName, score }
 
 const form = ref({
   assessor_student_id: '',
@@ -66,7 +70,7 @@ const selectedStudentObj = computed(() =>
 
 const filteredStudents = computed(() => {
   const q = studentSearch.value.trim().toLowerCase();
-  if (!q) return students.value.slice(0, 50);
+  if (!q) return students.value;
   return students.value.filter(
     (s) =>
       s.name.toLowerCase().includes(q) ||
@@ -106,13 +110,32 @@ function handleSearchInput() {
   if (form.value.assessor_student_id) {
     form.value.assessor_student_id = '';
   }
+  error.value = '';
   showStudentDropdown.value = true;
 }
 
 function handleSearchBlur() {
   setTimeout(() => {
     showStudentDropdown.value = false;
-  }, 160);
+    // Jika mahasiswa mengetik nama/NIM dan hanya 1 hasil yang cocok, otomatis pilih!
+    if (!form.value.assessor_student_id && studentSearch.value.trim()) {
+      const q = studentSearch.value.trim().toLowerCase();
+      const exact = students.value.find(
+        (s) => s.name.toLowerCase() === q || s.nim.toLowerCase() === q
+      );
+      if (exact) {
+        selectStudent(exact);
+      } else if (filteredStudents.value.length === 1) {
+        selectStudent(filteredStudents.value[0]);
+      }
+    }
+  }, 240);
+}
+
+function handleSearchEnter() {
+  if (filteredStudents.value.length === 1) {
+    selectStudent(filteredStudents.value[0]);
+  }
 }
 
 async function loadActiveSession() {
@@ -137,7 +160,6 @@ async function loadActiveSession() {
 
 async function handleSubmit() {
   error.value = '';
-  successMsg.value = '';
 
   if (!presentingGroup.value) {
     error.value = 'Belum ada kelompok yang sedang maju presentasi saat ini.';
@@ -145,8 +167,27 @@ async function handleSubmit() {
   }
 
   const hasRegisteredStudents = students.value.length > 0;
+
+  // Auto-resolve jika mahasiswa sudah mengetik nama/NIM di kotak pencarian dan ada kecocokan tunggal/persis
+  if (hasRegisteredStudents && !form.value.assessor_student_id && studentSearch.value.trim()) {
+    const q = studentSearch.value.trim().toLowerCase();
+    const exact = students.value.find(
+      (s) => s.name.toLowerCase() === q || s.nim.toLowerCase() === q
+    );
+    if (exact) {
+      selectStudent(exact);
+    } else if (filteredStudents.value.length === 1) {
+      selectStudent(filteredStudents.value[0]);
+    }
+  }
+
   if (hasRegisteredStudents && !form.value.assessor_student_id) {
-    error.value = 'Cari dan pilih nama & NIM kamu dari daftar mahasiswa.';
+    error.value =
+      filteredStudents.value.length > 1
+        ? 'Ada beberapa nama yang cocok. Silakan klik nama & NIM kamu pada daftar dropdown.'
+        : 'Nama/NIM belum terpilih. Ketik dan klik nama kamu pada daftar mahasiswa.';
+    showStudentDropdown.value = true;
+    studentSectionRef.value?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     return;
   }
   if (!hasRegisteredStudents && !form.value.assessor_name.trim()) {
@@ -168,6 +209,13 @@ async function handleSubmit() {
       comment: form.value.comment.trim(),
     };
 
+    const submittedAssessorName = hasRegisteredStudents
+      ? selectedStudentObj.value?.name || ''
+      : form.value.assessor_name.trim();
+    const submittedGroupName = presentingGroup.value.name;
+    const submittedClassName = presentingGroup.value.class_name;
+    const submittedScore = weightedTotal.value;
+
     if (hasRegisteredStudents) {
       payload.assessor_student_id = Number(form.value.assessor_student_id);
     } else {
@@ -185,7 +233,13 @@ async function handleSubmit() {
       }
     }
 
-    successMsg.value = `Penilaian kamu untuk ${presentingGroup.value.name} (Kelas ${presentingGroup.value.class_name}) dengan nilai ${weightedTotal.value} berhasil disimpan!`;
+    // Tampilkan modal konfirmasi sukses yang jelas di tengah layar
+    successModal.value = {
+      groupName: submittedGroupName,
+      className: submittedClassName,
+      assessorName: submittedAssessorName,
+      score: submittedScore,
+    };
 
     form.value.comment = '';
     form.value.score_materi = 0;
@@ -228,25 +282,13 @@ onMounted(loadActiveSession);
       </button>
     </div>
 
-    <!-- Alert Error -->
+    <!-- Alert Error (atas) -->
     <div
       v-if="error"
       class="flex items-start gap-2.5 p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-sm font-medium"
     >
       <AlertCircle class="w-5 h-5 shrink-0 mt-0.5" />
       <span>{{ error }}</span>
-    </div>
-
-    <!-- Alert Success -->
-    <div
-      v-if="successMsg"
-      class="flex items-start gap-3 p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm font-medium"
-    >
-      <CheckCircle2 class="w-5 h-5 shrink-0 mt-0.5 text-emerald-600" />
-      <div>
-        <p class="font-bold">Terima kasih! Penilaian berhasil dikirim.</p>
-        <p class="text-xs text-emerald-700 mt-0.5">{{ successMsg }}</p>
-      </div>
     </div>
 
     <!-- Jika Belum Ada Kelompok yang Sedang Maju -->
@@ -327,10 +369,10 @@ onMounted(loadActiveSession);
       </div>
 
       <!-- 2. Cari & Pilih Nama / NIM Mahasiswa (Autocomplete Dropdown) -->
-      <div class="pt-4 border-t border-slate-100 space-y-3">
+      <div ref="studentSectionRef" class="pt-4 border-t border-slate-100 space-y-3">
         <label class="block text-sm font-bold text-slate-800">
           2. Identitas Penilai — Cari Nama atau NIM Kamu
-          <span v-if="presentingGroup" class="text-indigo-600 font-semibold">
+          <span v-if="presentingGroup" class="text-slate-500 font-semibold">
             (Kelas {{ presentingGroup.class_name }})
           </span>
         </label>
@@ -346,12 +388,14 @@ onMounted(loadActiveSession);
               @focus="showStudentDropdown = true"
               @input="handleSearchInput"
               @blur="handleSearchBlur"
-              class="w-full pl-10 pr-10 py-2.5 rounded-xl border border-slate-200 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
+              @keydown.enter.prevent="handleSearchEnter"
+              class="w-full pl-10 pr-10 py-2.5 rounded-xl border border-slate-200 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-slate-900 focus:border-slate-900"
             />
             <button
               v-if="studentSearch"
               type="button"
               @mousedown.prevent="clearStudentSelection"
+              @click.prevent="clearStudentSelection"
               class="absolute right-3 top-1/2 -translate-y-1/2 p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
               title="Hapus pencarian"
             >
@@ -361,7 +405,7 @@ onMounted(loadActiveSession);
             <!-- Dropdown hasil pencarian otomatis -->
             <div
               v-if="showStudentDropdown"
-              class="absolute z-20 left-0 right-0 mt-1.5 bg-white rounded-xl border border-slate-200 shadow-lg max-h-60 overflow-y-auto divide-y divide-slate-100"
+              class="absolute z-20 left-0 right-0 mt-1.5 bg-white rounded-xl border border-slate-200 shadow-lg max-h-64 overflow-y-auto divide-y divide-slate-100"
             >
               <div
                 v-if="filteredStudents.length === 0"
@@ -374,8 +418,9 @@ onMounted(loadActiveSession);
                 :key="s.id"
                 type="button"
                 @mousedown.prevent="selectStudent(s)"
-                class="w-full text-left px-4 py-2.5 hover:bg-indigo-50 transition flex items-center justify-between gap-2 cursor-pointer"
-                :class="Number(form.assessor_student_id) === s.id ? 'bg-indigo-50/80' : ''"
+                @click.prevent="selectStudent(s)"
+                class="w-full text-left px-4 py-2.5 hover:bg-slate-100 transition flex items-center justify-between gap-2 cursor-pointer"
+                :class="Number(form.assessor_student_id) === s.id ? 'bg-slate-100' : ''"
               >
                 <div class="min-w-0">
                   <div class="text-sm font-bold text-slate-900 truncate">{{ s.name }}</div>
@@ -393,15 +438,15 @@ onMounted(loadActiveSession);
 
           <div
             v-if="selectedStudentObj && !isSelfGroup"
-            class="text-xs text-indigo-700 bg-indigo-50 px-3.5 py-2.5 rounded-xl font-medium flex items-center justify-between gap-2"
+            class="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 px-3.5 py-2.5 rounded-xl font-medium flex items-center justify-between gap-2"
           >
             <span>
-              Penilai: <strong>{{ selectedStudentObj.name }}</strong> ({{ selectedStudentObj.nim }})
+              Penilai terpilih: <strong>{{ selectedStudentObj.name }}</strong> ({{ selectedStudentObj.nim }})
               <span v-if="selectedStudentObj.group_name">
                 · {{ selectedStudentObj.group_name }}
               </span>
             </span>
-            <CheckCircle2 class="w-4 h-4 text-indigo-600 shrink-0" />
+            <CheckCircle2 class="w-4 h-4 text-emerald-600 shrink-0" />
           </div>
 
           <div
@@ -426,7 +471,7 @@ onMounted(loadActiveSession);
               type="text"
               required
               placeholder="Contoh: Budi Santoso"
-              class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-slate-900"
             />
           </div>
           <div>
@@ -437,7 +482,7 @@ onMounted(loadActiveSession);
               v-model="form.assessor_nim"
               type="text"
               placeholder="Contoh: 23010045"
-              class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-slate-900"
             />
           </div>
         </div>
@@ -495,8 +540,17 @@ onMounted(loadActiveSession);
           v-model="form.comment"
           rows="3"
           placeholder="Tuliskan apresiasi atau saran perbaikan untuk presentasi kelompok ini..."
-          class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+          class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-slate-900"
         />
+      </div>
+
+      <!-- Alert Error Inline tepat di atas tombol Submit agar selalu terlihat -->
+      <div
+        v-if="error"
+        class="flex items-start gap-2.5 p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs sm:text-sm font-semibold"
+      >
+        <AlertCircle class="w-4 h-4 shrink-0 mt-0.5" />
+        <span>{{ error }}</span>
       </div>
 
       <!-- Preview Nilai Akhir & Submit -->
@@ -522,10 +576,47 @@ onMounted(loadActiveSession);
           :disabled="submitting || !presentingGroup || isSelfGroup"
           class="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-white hover:bg-slate-100 disabled:opacity-50 text-slate-900 font-bold text-sm transition cursor-pointer shadow-sm"
         >
-          <Send class="w-4 h-4" />
-          <span>{{ submitting ? 'Menyimpan...' : 'Kirim Penilaian' }}</span>
+          <Loader2 v-if="submitting" class="w-4 h-4 animate-spin" />
+          <Send v-else class="w-4 h-4" />
+          <span>{{ submitting ? 'Menyimpan Penilaian...' : 'Kirim Penilaian' }}</span>
         </button>
       </div>
     </form>
+
+    <!-- MODAL KONFIRMASI SUKSES SUBMIT -->
+    <div
+      v-if="successModal"
+      class="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4"
+      @click.self="successModal = null"
+    >
+      <div class="bg-white rounded-3xl shadow-2xl max-w-sm w-full p-7 text-center space-y-4">
+        <div class="w-16 h-16 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto">
+          <CheckCircle2 class="w-9 h-9" />
+        </div>
+        <div class="space-y-1">
+          <h3 class="text-xl font-extrabold text-slate-900">Penilaian Berhasil Dikirim!</h3>
+          <p class="text-xs text-slate-500">
+            Terima kasih <strong>{{ successModal.assessorName }}</strong>, nilai kamu sudah tercatat di sistem.
+          </p>
+        </div>
+
+        <div class="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-1">
+          <div class="text-xs font-semibold text-slate-500">
+            {{ successModal.groupName }} · Kelas {{ successModal.className }}
+          </div>
+          <div class="text-3xl font-extrabold text-slate-900">
+            {{ successModal.score }}
+          </div>
+        </div>
+
+        <button
+          type="button"
+          @click="successModal = null"
+          class="w-full py-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-sm transition cursor-pointer"
+        >
+          OK, Selesai
+        </button>
+      </div>
+    </div>
   </div>
 </template>
