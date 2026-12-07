@@ -2223,29 +2223,28 @@ function isPpkClass(cls) {
   return n.startsWith('ppk') || d.includes('pengembangan platform khusus');
 }
 
-// Sesi publik PPK untuk Mahasiswa: pilih kelas -> cari nama/NIM -> nilai teman setim
+// Sesi publik PPK untuk Mahasiswa: langsung cari nama/NIM (seluruh kelas PPK) -> otomatis muncul anggota tim lainnya
 app.get('/api/ppk/session', async (req, res) => {
   try {
     const deviceId = getOrCreateDeviceId(req, res);
-    const requestedClassId = req.query.class_id ? Number(req.query.class_id) : null;
 
     if (isNeonConfigured) {
       const allClasses = await sql`SELECT id, name, description FROM classes ORDER BY name ASC`;
       const ppkClasses = allClasses.filter(isPpkClass);
 
       if (ppkClasses.length === 0) {
-        return res.json({ classes: [], selected_class_id: null, students: [], submitted_group_ids: [] });
+        return res.json({ classes: [], students: [], submitted_group_ids: [] });
       }
 
-      const activeClass =
-        ppkClasses.find((c) => Number(c.id) === requestedClassId) || ppkClasses[0];
+      const ppkClassIds = ppkClasses.map((c) => Number(c.id));
+      const classMap = new Map(ppkClasses.map((c) => [Number(c.id), c]));
 
       const [students, submittedRows] = await Promise.all([
         sql`
-          SELECT s.id, s.nim, s.name, s.group_id, g.name AS group_name, g.topic AS group_topic
+          SELECT s.id, s.class_id, s.nim, s.name, s.group_id, g.name AS group_name, g.topic AS group_topic
           FROM students s
           LEFT JOIN groups g ON g.id = s.group_id
-          WHERE s.class_id = ${activeClass.id}
+          WHERE s.class_id = ANY(${ppkClassIds})
           ORDER BY s.name ASC
         `,
         sql`
@@ -2260,9 +2259,10 @@ app.get('/api/ppk/session', async (req, res) => {
           name: c.name,
           description: c.description || '',
         })),
-        selected_class_id: Number(activeClass.id),
         students: students.map((s) => ({
           id: Number(s.id),
+          class_id: Number(s.class_id),
+          class_name: classMap.get(Number(s.class_id))?.name || '',
           nim: s.nim,
           name: s.name,
           group_id: s.group_id ? Number(s.group_id) : null,
@@ -2276,16 +2276,18 @@ app.get('/api/ppk/session', async (req, res) => {
     const demo = getDemoState();
     const ppkClasses = demo.classes.filter(isPpkClass);
     if (ppkClasses.length === 0) {
-      return res.json({ classes: [], selected_class_id: null, students: [], submitted_group_ids: [] });
+      return res.json({ classes: [], students: [], submitted_group_ids: [] });
     }
-    const activeClass =
-      ppkClasses.find((c) => Number(c.id) === requestedClassId) || ppkClasses[0];
+    const ppkClassIds = new Set(ppkClasses.map((c) => Number(c.id)));
+    const classMap = new Map(ppkClasses.map((c) => [Number(c.id), c]));
     const students = demo.students
-      .filter((s) => Number(s.class_id) === Number(activeClass.id))
+      .filter((s) => ppkClassIds.has(Number(s.class_id)))
       .map((s) => {
         const g = demo.groups.find((x) => x.id === s.group_id);
         return {
           id: s.id,
+          class_id: Number(s.class_id),
+          class_name: classMap.get(Number(s.class_id))?.name || '',
           nim: s.nim,
           name: s.name,
           group_id: s.group_id || null,
@@ -2303,7 +2305,6 @@ app.get('/api/ppk/session', async (req, res) => {
     );
     return res.json({
       classes: ppkClasses,
-      selected_class_id: activeClass.id,
       students,
       submitted_group_ids: submittedGroupIds,
     });

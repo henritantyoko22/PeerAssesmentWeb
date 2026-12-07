@@ -14,8 +14,6 @@ import {
 } from 'lucide-vue-next';
 import { api } from '../lib/api';
 
-const classes = ref([]);
-const selectedClassId = ref('');
 const students = ref([]);
 const submittedGroupIds = ref([]);
 
@@ -31,21 +29,18 @@ const submitting = ref(false);
 const error = ref('');
 const successModal = ref(null);
 
-const selectedClassObj = computed(() =>
-  classes.value.find((c) => Number(c.id) === Number(selectedClassId.value))
-);
-
 const selectedStudentObj = computed(() =>
   students.value.find((s) => Number(s.id) === Number(selectedStudentId.value))
 );
 
 const filteredStudents = computed(() => {
   const q = studentSearch.value.trim().toLowerCase();
-  if (!q) return students.value;
+  if (!q) return students.value.slice(0, 60);
   return students.value.filter(
     (s) =>
       s.name.toLowerCase().includes(q) ||
       s.nim.toLowerCase().includes(q) ||
+      (s.class_name || '').toLowerCase().includes(q) ||
       (s.group_name || '').toLowerCase().includes(q)
   );
 });
@@ -148,28 +143,21 @@ function handleSearchEnter() {
   }
 }
 
-async function loadPpkSession(classId = '') {
+async function loadPpkSession() {
   loading.value = true;
   error.value = '';
   try {
-    const res = await api.getPpkSession(classId);
-    classes.value = res.classes || [];
-    selectedClassId.value = res.selected_class_id || '';
+    const res = await api.getPpkSession();
     students.value = res.students || [];
     submittedGroupIds.value = res.submitted_group_ids || [];
     selectedStudentId.value = '';
     studentSearch.value = '';
     teamRatings.value = {};
   } catch (err) {
-    error.value = err.message || 'Gagal memuat data kelas PPK.';
+    error.value = err.message || 'Gagal memuat data mahasiswa PPK.';
   } finally {
     loading.value = false;
   }
-}
-
-function chooseClass(cid) {
-  if (Number(selectedClassId.value) === Number(cid)) return;
-  loadPpkSession(cid);
 }
 
 async function handleSubmit() {
@@ -229,7 +217,7 @@ async function handleSubmit() {
     const gid = Number(selectedStudentObj.value.group_id);
     const assessorName = selectedStudentObj.value.name;
     const groupName = selectedStudentObj.value.group_name || 'Kelompok';
-    const className = selectedClassObj.value?.name || '';
+    const className = selectedStudentObj.value.class_name || '';
     const avgScore = avgContributionGiven.value;
     const count = ratingsPayload.length;
 
@@ -253,7 +241,7 @@ async function handleSubmit() {
       teammateCount: count,
     };
 
-    await loadPpkSession(selectedClassId.value);
+    await loadPpkSession();
   } catch (err) {
     error.value = err.message || 'Gagal mengirim penilaian kontribusi.';
   } finally {
@@ -261,7 +249,7 @@ async function handleSubmit() {
   }
 }
 
-onMounted(() => loadPpkSession());
+onMounted(loadPpkSession);
 </script>
 
 <template>
@@ -276,13 +264,13 @@ onMounted(() => loadPpkSession());
           Peer Assessment Kontribusi Tim
         </h1>
         <p class="text-sm text-slate-500 mt-1">
-          Pilih kelas, cari nama/NIM kamu, lalu nilai kontribusi masing-masing teman setimmu secara objektif.
+          Cari dan pilih nama atau NIM kamu, lalu langsung nilai kontribusi anggota tim lainnya.
         </p>
       </div>
 
       <button
         type="button"
-        @click="loadPpkSession(selectedClassId)"
+        @click="loadPpkSession"
         class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 transition cursor-pointer self-start sm:self-auto"
       >
         <RefreshCw class="w-3.5 h-3.5" :class="{ 'animate-spin': loading }" />
@@ -299,10 +287,10 @@ onMounted(() => loadPpkSession());
     </div>
 
     <div
-      v-if="!loading && classes.length === 0"
+      v-if="!loading && students.length === 0"
       class="bg-white rounded-2xl border border-slate-200 p-8 text-center text-sm text-slate-500"
     >
-      Data kelas Pengembangan Platform Khusus belum tersedia.
+      Data mahasiswa Pengembangan Platform Khusus belum tersedia.
     </div>
 
     <form
@@ -310,36 +298,10 @@ onMounted(() => loadPpkSession());
       @submit.prevent="handleSubmit"
       class="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-5 sm:p-7 space-y-6"
     >
-      <!-- 1. Pilih Kelas PPK (Button Pills) -->
-      <div class="space-y-2.5">
+      <!-- 1. Isian Pertama: Langsung Cari & Pilih Nama / NIM -->
+      <div ref="studentSectionRef" class="space-y-3">
         <label class="block text-sm font-bold text-slate-800">
-          1. Pilih Kelas (Pengembangan Platform Khusus)
-        </label>
-        <div class="flex flex-wrap gap-2">
-          <button
-            v-for="c in classes"
-            :key="c.id"
-            type="button"
-            @click="chooseClass(c.id)"
-            class="px-4 py-2 rounded-xl text-xs sm:text-sm font-bold border transition cursor-pointer"
-            :class="
-              Number(selectedClassId) === Number(c.id)
-                ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
-                : 'bg-white text-slate-700 border-slate-200 hover:border-slate-400 hover:bg-slate-50'
-            "
-          >
-            {{ c.name }}
-          </button>
-        </div>
-      </div>
-
-      <!-- 2. Cari & Pilih Nama / NIM -->
-      <div ref="studentSectionRef" class="pt-4 border-t border-slate-100 space-y-3">
-        <label class="block text-sm font-bold text-slate-800">
-          2. Identitas Penilai — Cari Nama atau NIM Kamu
-          <span v-if="selectedClassObj" class="text-slate-500 font-semibold">
-            ({{ selectedClassObj.name }})
-          </span>
+          1. Cari & Pilih Nama atau NIM Kamu
         </label>
 
         <div class="relative">
@@ -388,23 +350,20 @@ onMounted(() => loadPpkSession());
                 <div class="text-sm font-bold text-slate-900 truncate">{{ s.name }}</div>
                 <div class="text-xs text-slate-500 font-mono">{{ s.nim }}</div>
               </div>
-              <span
-                v-if="s.group_name"
-                class="px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 text-[11px] font-semibold shrink-0"
-              >
-                {{ s.group_name }}{{ s.group_topic ? ` · ${s.group_topic}` : '' }}
+              <span class="px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 text-[11px] font-semibold shrink-0">
+                {{ s.class_name }}{{ s.group_name ? ` · ${s.group_name}` : '' }}
               </span>
             </button>
           </div>
         </div>
 
-        <!-- Info Kelompok Terdeteksi -->
+        <!-- Info Kelas & Kelompok Otomatis Terdeteksi -->
         <div
           v-if="selectedStudentObj"
           class="p-4 rounded-xl bg-slate-900 text-white flex flex-wrap items-center justify-between gap-2"
         >
           <div>
-            <div class="text-xs text-slate-300">Identitas Terpilih</div>
+            <div class="text-xs text-slate-300">{{ selectedStudentObj.class_name }}</div>
             <div class="font-extrabold text-sm sm:text-base">
               {{ selectedStudentObj.name }}
               <span class="font-mono text-xs text-slate-300 font-normal">({{ selectedStudentObj.nim }})</span>
@@ -427,19 +386,19 @@ onMounted(() => loadPpkSession());
       >
         <CheckCircle2 class="w-8 h-8 text-emerald-600 mx-auto" />
         <p class="font-extrabold text-slate-900 text-sm">
-          Penilaian Kontribusi untuk {{ selectedStudentObj.group_name }} Sudah Dikirim
+          Penilaian Kontribusi untuk {{ selectedStudentObj.group_name }} ({{ selectedStudentObj.class_name }}) Sudah Dikirim
         </p>
         <p class="text-xs text-slate-600">
           Setiap perangkat hanya dapat mengirim 1 kali penilaian kontribusi untuk kelompok ini.
         </p>
       </div>
 
-      <!-- 3. Form Nilai Kontribusi Teman Setim -->
+      <!-- 2. Langsung Nilai Kontribusi Anggota Tim Lainnya -->
       <template v-else-if="selectedStudentObj">
         <div class="pt-4 border-t border-slate-100 space-y-4">
           <div class="flex items-center justify-between gap-2">
             <label class="block text-sm font-bold text-slate-800">
-              3. Nilai Kontribusi Teman Setim (Skala 0 – 100)
+              2. Nilai Kontribusi Anggota Tim Lainnya (Skala 0 – 100)
             </label>
             <span class="text-xs text-slate-500">{{ teammatesToRate.length }} rekan tim</span>
           </div>
@@ -448,7 +407,7 @@ onMounted(() => loadPpkSession());
             v-if="teammatesToRate.length === 0"
             class="p-4 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs font-medium"
           >
-            Tidak ada teman setim lain yang terdaftar di kelompok ini.
+            Tidak ada anggota tim lain yang terdaftar di kelompok ini.
           </div>
 
           <div
@@ -535,7 +494,7 @@ onMounted(() => loadPpkSession());
       </template>
 
       <div v-else class="p-6 rounded-xl bg-slate-50 border border-dashed border-slate-200 text-center text-xs text-slate-500">
-        Pilih nama & NIM kamu di atas untuk menampilkan daftar teman setim yang perlu dinilai.
+        Ketik dan pilih nama atau NIM kamu di atas — kelas, kelompok, dan daftar anggota tim lainnya akan muncul otomatis.
       </div>
     </form>
 
