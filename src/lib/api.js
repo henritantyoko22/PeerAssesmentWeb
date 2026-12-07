@@ -38,6 +38,9 @@ async function request(path, options = {}) {
 
 export const api = {
   getHealth: () => request('/health'),
+  getPublicMode: () => request('/public/mode'),
+  updateAdminSettings: (payload) =>
+    request('/admin/settings', { method: 'PATCH', body: JSON.stringify(payload) }),
   getActiveSession: () => request('/active-session'),
 
   // Auth & User Management Dosen (Admin — HttpOnly Cookie Session)

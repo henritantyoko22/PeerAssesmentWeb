@@ -1,27 +1,24 @@
 import { createRouter, createWebHistory } from 'vue-router';
-import AssessView from '../views/AssessView.vue';
-import PpkPeerView from '../views/PpkPeerView.vue';
+import StudentPortalView from '../views/StudentPortalView.vue';
 import DashboardView from '../views/DashboardView.vue';
 import PpkDashboardView from '../views/PpkDashboardView.vue';
 import ManageGroupsView from '../views/ManageGroupsView.vue';
 
 const routes = [
-  // Tampilan Mahasiswa (Khusus Menilai, Tanpa Login)
+  // Tampilan Mahasiswa Tunggal (Otomatis mengikuti mode aktif dari Admin: IoT / PPK / Tutup)
   {
     path: '/',
-    name: 'student-assess',
-    component: AssessView,
-    meta: { title: 'Presentasi Live (IoT)', layout: 'student' },
+    name: 'student-portal',
+    component: StudentPortalView,
+    meta: { title: 'Peer Assessment Mahasiswa', layout: 'student' },
   },
   {
     path: '/ppk',
-    name: 'student-ppk',
-    component: PpkPeerView,
-    meta: { title: 'Kontribusi Tim (PPK)', layout: 'student' },
+    redirect: '/',
   },
   {
     path: '/nilai',
-    redirect: (to) => ({ path: '/', query: to.query }),
+    redirect: '/',
   },
 
   // Tampilan Dosen (Admin Portal)

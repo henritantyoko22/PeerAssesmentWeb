@@ -73,6 +73,20 @@ export function verifyAdminToken(token) {
 export async function ensureNeonTables() {
   if (!isNeonConfigured) return false;
 
+  // Pengaturan global aplikasi (mode aktif mahasiswa: 'iot' | 'ppk' | 'closed')
+  await sql`
+    CREATE TABLE IF NOT EXISTS app_settings (
+      key VARCHAR(64) PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `;
+  await sql`
+    INSERT INTO app_settings (key, value)
+    VALUES ('active_mode', 'iot')
+    ON CONFLICT (key) DO NOTHING
+  `;
+
   // 0. Tabel admin_users (User Management Dosen / Admin)
   await sql`
     CREATE TABLE IF NOT EXISTS admin_users (
@@ -231,6 +245,7 @@ const demoState = {
   nextStudentId: 13,
   nextAssessmentId: 6,
   nextContributionId: 1,
+  active_mode: 'iot',
   peer_contributions: [],
   admin_users: [
     {

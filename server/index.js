@@ -737,6 +737,63 @@ app.get('/api/health', (_req, res) => {
   res.json({ ok: true });
 });
 
+// Mode aktif halaman Mahasiswa (diatur oleh Admin: 'iot' | 'ppk' | 'closed')
+app.get('/api/public/mode', async (_req, res) => {
+  try {
+    if (isNeonConfigured) {
+      try {
+        const rows = await sql`
+          SELECT value FROM app_settings WHERE key = 'active_mode' LIMIT 1
+        `;
+        const mode = rows[0]?.value || 'iot';
+        return res.json({
+          active_mode: ['iot', 'ppk', 'closed'].includes(mode) ? mode : 'iot',
+        });
+      } catch {
+        // Fallback aman jika tabel app_settings belum dimigrasi
+        return res.json({ active_mode: 'iot' });
+      }
+    }
+    const demo = getDemoState();
+    return res.json({ active_mode: demo.active_mode || 'iot' });
+  } catch {
+    return res.json({ active_mode: 'iot' });
+  }
+});
+
+// Admin mengatur mode aktif mahasiswa ('iot' | 'ppk' | 'closed')
+app.patch('/api/admin/settings', requireAdmin, async (req, res) => {
+  try {
+    const active_mode = String(req.body.active_mode || '').trim().toLowerCase();
+    if (!['iot', 'ppk', 'closed'].includes(active_mode)) {
+      return res.status(400).json({ error: 'Mode tidak valid. Gunakan iot, ppk, atau closed.' });
+    }
+
+    if (isNeonConfigured) {
+      await sql`
+        CREATE TABLE IF NOT EXISTS app_settings (
+          key VARCHAR(64) PRIMARY KEY,
+          value TEXT NOT NULL,
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+      `;
+      await sql`
+        INSERT INTO app_settings (key, value, updated_at)
+        VALUES ('active_mode', ${active_mode}, NOW())
+        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
+      `;
+      return res.json({ ok: true, active_mode });
+    }
+
+    const demo = getDemoState();
+    demo.active_mode = active_mode;
+    return res.json({ ok: true, active_mode });
+  } catch (err) {
+    console.error('PATCH /api/admin/settings error:', err);
+    res.status(500).json({ error: 'Gagal mengubah mode aktif.' });
+  }
+});
+
 // Sesi aktif untuk halaman Mahasiswa: otomatis mengembalikan kelompok yang sedang maju + daftar mahasiswa kelasnya
 app.get('/api/active-session', async (req, res) => {
   try {

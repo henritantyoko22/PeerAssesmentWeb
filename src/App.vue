@@ -23,6 +23,8 @@ const dbStatus = ref({ loaded: false, neon: false });
 const isAdmin = ref(false);
 const adminUser = ref(null);
 const checkingAdmin = ref(true);
+const activeMode = ref('iot'); // 'iot' | 'ppk' | 'closed'
+const updatingMode = ref(false);
 const usernameInput = ref('');
 const passwordInput = ref('');
 const loginError = ref('');
@@ -30,16 +32,33 @@ const loginLoading = ref(false);
 
 const isAdminLayout = computed(() => route.meta.layout === 'admin');
 
-const studentNavItems = [
-  { to: '/', label: 'Presentasi IoT', icon: Radio },
-  { to: '/ppk', label: 'Kontribusi PPK', icon: Layers },
-];
-
 const adminNavItems = [
   { to: '/admin/dashboard', label: 'Dashboard IoT', icon: LayoutDashboard },
   { to: '/admin/ppk', label: 'Kontribusi PPK', icon: Layers },
   { to: '/admin/kelola', label: 'Kelas & Import JSON', icon: Users },
 ];
+
+async function loadActiveMode() {
+  try {
+    const res = await api.getPublicMode();
+    activeMode.value = res.active_mode || 'iot';
+  } catch {
+    // ignore
+  }
+}
+
+async function switchStudentMode(mode) {
+  if (updatingMode.value || activeMode.value === mode) return;
+  updatingMode.value = true;
+  try {
+    const res = await api.updateAdminSettings({ active_mode: mode });
+    activeMode.value = res.active_mode;
+  } catch (err) {
+    alert(err.message || 'Gagal mengganti mode aktif mahasiswa.');
+  } finally {
+    updatingMode.value = false;
+  }
+}
 
 async function checkAdmin() {
   checkingAdmin.value = true;
@@ -93,7 +112,7 @@ provide('adminAuth', {
 });
 
 onMounted(async () => {
-  await checkAdmin();
+  await Promise.all([checkAdmin(), loadActiveMode()]);
 });
 </script>
 
@@ -115,30 +134,13 @@ onMounted(async () => {
           </div>
           <div>
             <span class="font-extrabold text-base sm:text-lg tracking-tight text-slate-900">
-              Peer Assessment
+              Peer Assessment Mahasiswa
             </span>
-            <p class="text-[11px] text-slate-500 leading-none hidden sm:block">
+            <p class="text-[11px] text-slate-500 leading-none">
               Form Penilaian Mahasiswa
             </p>
           </div>
         </div>
-
-        <nav class="flex items-center gap-1 bg-slate-100 p-1 rounded-xl">
-          <RouterLink
-            v-for="item in studentNavItems"
-            :key="item.to"
-            :to="item.to"
-            class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs sm:text-sm font-bold transition-all"
-            :class="
-              route.path === item.to
-                ? 'bg-slate-900 text-white shadow-xs'
-                : 'text-slate-600 hover:text-slate-900'
-            "
-          >
-            <component :is="item.icon" class="w-3.5 h-3.5" />
-            <span>{{ item.label }}</span>
-          </RouterLink>
-        </nav>
       </div>
     </header>
 
@@ -317,6 +319,70 @@ onMounted(async () => {
           </div>
         </div>
       </header>
+
+      <!-- Bar Kontrol Mode Aktif Halaman Mahasiswa (Diatur oleh Admin) -->
+      <div class="bg-white border-b border-slate-200">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3">
+          <div class="flex items-center gap-2 text-xs">
+            <span class="w-2 h-2 rounded-full" :class="activeMode === 'closed' ? 'bg-rose-500' : 'bg-emerald-500 animate-pulse'" />
+            <span class="font-bold text-slate-700">Tampilan Aktif Mahasiswa (<code class="font-mono text-[11px]">/</code>):</span>
+            <span class="font-semibold text-slate-500 hidden sm:inline">
+              {{
+                activeMode === 'iot'
+                  ? 'Presentasi Live (IoT)'
+                  : activeMode === 'ppk'
+                    ? 'Kontribusi Tim (PPK)'
+                    : 'Ditutup / Nonaktif'
+              }}
+            </span>
+          </div>
+
+          <div class="inline-flex items-center gap-1 bg-slate-100 p-1 rounded-xl">
+            <button
+              type="button"
+              :disabled="updatingMode"
+              @click="switchStudentMode('iot')"
+              class="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer disabled:opacity-50"
+              :class="
+                activeMode === 'iot'
+                  ? 'bg-slate-900 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              "
+            >
+              <Radio class="w-3.5 h-3.5" />
+              <span>Aktifkan IoT</span>
+            </button>
+            <button
+              type="button"
+              :disabled="updatingMode"
+              @click="switchStudentMode('ppk')"
+              class="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer disabled:opacity-50"
+              :class="
+                activeMode === 'ppk'
+                  ? 'bg-slate-900 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              "
+            >
+              <Layers class="w-3.5 h-3.5" />
+              <span>Aktifkan PPK</span>
+            </button>
+            <button
+              type="button"
+              :disabled="updatingMode"
+              @click="switchStudentMode('closed')"
+              class="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer disabled:opacity-50"
+              :class="
+                activeMode === 'closed'
+                  ? 'bg-rose-600 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-rose-600'
+              "
+            >
+              <Lock class="w-3.5 h-3.5" />
+              <span>Tutup</span>
+            </button>
+          </div>
+        </div>
+      </div>
 
       <main class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8">
         <RouterView />
