@@ -1,6 +1,8 @@
 import { createRouter, createWebHistory } from 'vue-router';
 import AssessView from '../views/AssessView.vue';
+import PpkPeerView from '../views/PpkPeerView.vue';
 import DashboardView from '../views/DashboardView.vue';
+import PpkDashboardView from '../views/PpkDashboardView.vue';
 import ManageGroupsView from '../views/ManageGroupsView.vue';
 
 const routes = [
@@ -9,7 +11,13 @@ const routes = [
     path: '/',
     name: 'student-assess',
     component: AssessView,
-    meta: { title: 'Form Penilaian Mahasiswa', layout: 'student' },
+    meta: { title: 'Presentasi Live (IoT)', layout: 'student' },
+  },
+  {
+    path: '/ppk',
+    name: 'student-ppk',
+    component: PpkPeerView,
+    meta: { title: 'Kontribusi Tim (PPK)', layout: 'student' },
   },
   {
     path: '/nilai',
@@ -25,7 +33,13 @@ const routes = [
     path: '/admin/dashboard',
     name: 'admin-dashboard',
     component: DashboardView,
-    meta: { title: 'Dashboard Nilai — Portal Dosen', layout: 'admin' },
+    meta: { title: 'Dashboard IoT — Portal Dosen', layout: 'admin' },
+  },
+  {
+    path: '/admin/ppk',
+    name: 'admin-ppk',
+    component: PpkDashboardView,
+    meta: { title: 'Kontribusi PPK — Portal Dosen', layout: 'admin' },
   },
   {
     path: '/admin/kelola',

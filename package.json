@@ -9,7 +9,8 @@
     "dev:client": "vite",
     "build": "vite build",
     "start": "node server/index.js",
-    "db:init": "node server/init-db.js"
+    "db:init": "node server/init-db.js",
+    "db:import-ppk": "node server/import-ppk.js"
   },
   "dependencies": {
     "@neondatabase/serverless": "^1.0.0",

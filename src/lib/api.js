@@ -88,9 +88,21 @@ export const api = {
     request(`/groups/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
   deleteGroup: (id) => request(`/groups/${id}`, { method: 'DELETE' }),
 
-  // Penilaian
+  // Penilaian Presentasi Kelompok
   getGroupAssessments: (id) => request(`/groups/${id}/assessments`),
   submitAssessment: (payload) =>
     request('/assessments', { method: 'POST', body: JSON.stringify(payload) }),
   deleteAssessment: (id) => request(`/assessments/${id}`, { method: 'DELETE' }),
+
+  // Penilaian Kontribusi Teman Setim (Intra-Team)
+  getGroupContributions: (id) => request(`/groups/${id}/contributions`),
+  submitPeerContributions: (payload) =>
+    request('/peer-contributions', { method: 'POST', body: JSON.stringify(payload) }),
+  deletePeerContribution: (id) => request(`/peer-contributions/${id}`, { method: 'DELETE' }),
+
+  // Mata Kuliah Pengembangan Platform Khusus (PPK — Tanpa Live Presentation)
+  getPpkSession: (classId = '') =>
+    request(classId ? `/ppk/session?class_id=${encodeURIComponent(classId)}` : '/ppk/session'),
+  getPpkDashboard: (classId = '') =>
+    request(classId ? `/ppk/dashboard?class_id=${encodeURIComponent(classId)}` : '/ppk/dashboard'),
 };

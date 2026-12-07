@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted } from 'vue';
+import { ref, computed, onMounted, watch } from 'vue';
 import {
   Radio,
   CheckCircle2,
@@ -8,18 +8,19 @@ import {
   Sparkles,
   GraduationCap,
   Search,
-  Ban,
   X,
   Users,
   Clock,
   RefreshCw,
   Loader2,
+  UserCheck,
 } from 'lucide-vue-next';
 import { api } from '../lib/api';
 
 const presentingGroup = ref(null);
 const students = ref([]);
 const alreadyScoredThisGroup = ref(false);
+const scoredMode = ref(null); // 'presentation' | 'team' | null
 
 // Searchable combobox state untuk Nama / NIM mahasiswa
 const studentSearch = ref('');
@@ -31,7 +32,7 @@ const submitting = ref(false);
 const error = ref('');
 
 // Modal konfirmasi sukses yang jelas setelah submit
-const successModal = ref(null); // { groupName, className, assessorName, score }
+const successModal = ref(null); // { mode, groupName, className, assessorName, score, teammateCount? }
 
 const form = ref({
   assessor_student_id: '',
@@ -42,6 +43,9 @@ const form = ref({
   score_visual: 0,
   comment: '',
 });
+
+// State nilai kontribusi teman setim: { [targetStudentId]: { score: 0, note: '' } }
+const teamRatings = ref({});
 
 const criteria = [
   {
@@ -84,6 +88,29 @@ const isSelfGroup = computed(() => {
   return Number(selectedStudentObj.value.group_id) === Number(presentingGroup.value.id);
 });
 
+// Daftar teman setim yang wajib dinilai saat anggota kelompok yang maju memilih namanya
+const teammatesToRate = computed(() => {
+  if (!isSelfGroup.value || !presentingGroup.value || !selectedStudentObj.value) return [];
+  return students.value.filter(
+    (s) =>
+      Number(s.group_id) === Number(presentingGroup.value.id) &&
+      Number(s.id) !== Number(selectedStudentObj.value.id)
+  );
+});
+
+// Inisialisasi objek teamRatings setiap kali daftar teammates berubah
+watch(
+  teammatesToRate,
+  (list) => {
+    const next = {};
+    for (const tm of list) {
+      next[tm.id] = teamRatings.value[tm.id] || { score: 0, note: '' };
+    }
+    teamRatings.value = next;
+  },
+  { immediate: true }
+);
+
 function sanitizeScoreInput(key, event, isBlur = false) {
   const raw = event?.target?.value ?? form.value[key];
   if (raw === '' || raw === null || raw === undefined) {
@@ -93,9 +120,7 @@ function sanitizeScoreInput(key, event, isBlur = false) {
     return;
   }
   let num = Number(raw);
-  if (!Number.isFinite(num)) {
-    num = 0;
-  }
+  if (!Number.isFinite(num)) num = 0;
   if (num < 0) num = 0;
   if (num > 100) num = 100;
   form.value[key] = Math.round(num);
@@ -104,7 +129,28 @@ function sanitizeScoreInput(key, event, isBlur = false) {
   }
 }
 
-// Bobot: Materi 35%, Penyampaian 35%, Visual 30%
+function sanitizeTeamScoreInput(targetId, event, isBlur = false) {
+  if (!teamRatings.value[targetId]) {
+    teamRatings.value[targetId] = { score: 0, note: '' };
+  }
+  const raw = event?.target?.value ?? teamRatings.value[targetId].score;
+  if (raw === '' || raw === null || raw === undefined) {
+    if (isBlur) {
+      teamRatings.value[targetId].score = 0;
+    }
+    return;
+  }
+  let num = Number(raw);
+  if (!Number.isFinite(num)) num = 0;
+  if (num < 0) num = 0;
+  if (num > 100) num = 100;
+  teamRatings.value[targetId].score = Math.round(num);
+  if (event?.target && String(event.target.value) !== String(teamRatings.value[targetId].score)) {
+    event.target.value = String(teamRatings.value[targetId].score);
+  }
+}
+
+// Bobot presentasi: Materi 35%, Penyampaian 35%, Visual 30%
 const weightedTotal = computed(() => {
   const clamp = (v) => {
     const n = Number(v);
@@ -116,6 +162,15 @@ const weightedTotal = computed(() => {
     clamp(form.value.score_penyampaian) * 0.35 +
     clamp(form.value.score_visual) * 0.3;
   return total.toFixed(2);
+});
+
+const avgTeamContributionGiven = computed(() => {
+  if (teammatesToRate.value.length === 0) return '0.00';
+  const sum = teammatesToRate.value.reduce((acc, tm) => {
+    const n = Number(teamRatings.value[tm.id]?.score);
+    return acc + (Number.isFinite(n) ? Math.min(100, Math.max(0, n)) : 0);
+  }, 0);
+  return (sum / teammatesToRate.value.length).toFixed(2);
 });
 
 function selectStudent(st) {
@@ -142,7 +197,6 @@ function handleSearchInput() {
 function handleSearchBlur() {
   setTimeout(() => {
     showStudentDropdown.value = false;
-    // Jika mahasiswa mengetik nama/NIM dan hanya 1 hasil yang cocok, otomatis pilih!
     if (!form.value.assessor_student_id && studentSearch.value.trim()) {
       const q = studentSearch.value.trim().toLowerCase();
       const exact = students.value.find(
@@ -172,8 +226,9 @@ async function loadActiveSession() {
     students.value = res.students || [];
     const localFlag =
       presentingGroup.value &&
-      localStorage.getItem(`ps_scored_group_${presentingGroup.value.id}`) === '1';
+      localStorage.getItem(`ps_scored_group_${presentingGroup.value.id}`);
     alreadyScoredThisGroup.value = Boolean(res.already_scored || localFlag);
+    scoredMode.value = res.scored_mode || (localFlag === 'team' ? 'team' : localFlag ? 'presentation' : null);
     form.value.assessor_student_id = '';
     studentSearch.value = '';
   } catch (err) {
@@ -193,7 +248,6 @@ async function handleSubmit() {
 
   const hasRegisteredStudents = students.value.length > 0;
 
-  // Auto-resolve jika mahasiswa sudah mengetik nama/NIM di kotak pencarian dan ada kecocokan tunggal/persis
   if (hasRegisteredStudents && !form.value.assessor_student_id && studentSearch.value.trim()) {
     const q = studentSearch.value.trim().toLowerCase();
     const exact = students.value.find(
@@ -219,12 +273,73 @@ async function handleSubmit() {
     error.value = 'Masukkan nama lengkap kamu sebagai penilai.';
     return;
   }
+
+  // ==========================================================
+  // MODE A: ANGGOTA TIM SENDIRI -> PENILAIAN KONTRIBUSI SETIM
+  // ==========================================================
   if (isSelfGroup.value) {
-    error.value = 'Kamu tidak bisa menilai kelompokmu sendiri.';
+    if (teammatesToRate.value.length === 0) {
+      error.value = 'Tidak ada anggota lain di kelompokmu untuk dinilai.';
+      return;
+    }
+
+    const ratingsPayload = [];
+    for (const tm of teammatesToRate.value) {
+      const entry = teamRatings.value[tm.id] || { score: 0, note: '' };
+      const val = Number(entry.score);
+      if (entry.score === '' || entry.score === null || !Number.isFinite(val) || val < 0 || val > 100) {
+        error.value = `Nilai kontribusi untuk ${tm.name} harus antara 0 sampai 100.`;
+        return;
+      }
+      ratingsPayload.push({
+        target_student_id: Number(tm.id),
+        score: val,
+        note: String(entry.note || '').trim(),
+      });
+    }
+
+    submitting.value = true;
+    try {
+      const submittedAssessorName = selectedStudentObj.value?.name || '';
+      const submittedGroupName = presentingGroup.value.name;
+      const submittedClassName = presentingGroup.value.class_name;
+      const submittedAvg = avgTeamContributionGiven.value;
+      const submittedCount = ratingsPayload.length;
+
+      await api.submitPeerContributions({
+        group_id: Number(presentingGroup.value.id),
+        assessor_student_id: Number(form.value.assessor_student_id),
+        ratings: ratingsPayload,
+      });
+
+      try {
+        localStorage.setItem(`ps_scored_group_${presentingGroup.value.id}`, 'team');
+      } catch {
+        // ignore
+      }
+
+      successModal.value = {
+        mode: 'team',
+        groupName: submittedGroupName,
+        className: submittedClassName,
+        assessorName: submittedAssessorName,
+        score: submittedAvg,
+        teammateCount: submittedCount,
+      };
+
+      teamRatings.value = {};
+      await loadActiveSession();
+    } catch (err) {
+      error.value = err.message || 'Gagal mengirim penilaian kontribusi tim.';
+    } finally {
+      submitting.value = false;
+    }
     return;
   }
 
-  // Pastikan semua nilai berada dalam rentang 0 - 100
+  // ==========================================================
+  // MODE B: TEMAN KELAS LAIN -> PENILAIAN PRESENTASI KELOMPOK
+  // ==========================================================
   for (const item of criteria) {
     const val = Number(form.value[item.key]);
     if (
@@ -273,8 +388,8 @@ async function handleSubmit() {
       }
     }
 
-    // Tampilkan modal konfirmasi sukses yang jelas di tengah layar
     successModal.value = {
+      mode: 'presentation',
       groupName: submittedGroupName,
       className: submittedClassName,
       assessorName: submittedAssessorName,
@@ -305,10 +420,10 @@ onMounted(loadActiveSession);
           <span>Penilaian Peer Assessment</span>
         </div>
         <h1 class="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900">
-          Form Penilaian Presentasi Kelompok
+          Form Penilaian Presentasi & Kontribusi Tim
         </h1>
         <p class="text-sm text-slate-500 mt-1">
-          Kelompok yang dinilai otomatis mengikuti giliran presentasi yang sedang aktif.
+          Teman kelas menilai presentasi kelompok yang maju; anggota kelompok yang maju otomatis menilai kontribusi teman setimnya.
         </p>
       </div>
 
@@ -356,10 +471,14 @@ onMounted(loadActiveSession);
         <CheckCircle2 class="w-6 h-6" />
       </div>
       <h2 class="text-lg font-extrabold text-slate-900">
-        Perangkat Ini Sudah Menilai {{ presentingGroup.name }}
+        {{
+          scoredMode === 'team'
+            ? `Kontribusi Teman Setim (${presentingGroup.name}) Sudah Dikirim`
+            : `Perangkat Ini Sudah Menilai ${presentingGroup.name}`
+        }}
       </h2>
       <p class="text-sm text-slate-500 max-w-md mx-auto">
-        Setiap perangkat hanya dapat memberikan <strong>1 kali penilaian</strong> untuk kelompok yang sedang maju (<strong>{{ presentingGroup.name }}</strong> · Kelas {{ presentingGroup.class_name }}).
+        Setiap perangkat hanya dapat mengirim <strong>1 kali penilaian</strong> untuk sesi kelompok yang sedang maju (<strong>{{ presentingGroup.name }}</strong> · Kelas {{ presentingGroup.class_name }}).
         Tunggu kelompok berikutnya maju, lalu klik <strong>Muat Ulang Sesi</strong>.
       </p>
     </div>
@@ -370,7 +489,7 @@ onMounted(loadActiveSession);
       @submit.prevent="handleSubmit"
       class="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-5 sm:p-7 space-y-6"
     >
-      <!-- 1. Info Kelompok yang Sedang Maju (Otomatis dari Admin) -->
+      <!-- 1. Info Kelompok yang Sedang Maju -->
       <div class="space-y-2.5">
         <label class="block text-sm font-bold text-slate-800">
           1. Kelompok yang Sedang Maju
@@ -408,7 +527,7 @@ onMounted(loadActiveSession);
         </div>
       </div>
 
-      <!-- 2. Cari & Pilih Nama / NIM Mahasiswa (Autocomplete Dropdown) -->
+      <!-- 2. Cari & Pilih Nama / NIM Mahasiswa -->
       <div ref="studentSectionRef" class="pt-4 border-t border-slate-100 space-y-3">
         <label class="block text-sm font-bold text-slate-800">
           2. Identitas Penilai — Cari Nama atau NIM Kamu
@@ -468,7 +587,12 @@ onMounted(loadActiveSession);
                 </div>
                 <span
                   v-if="s.group_name"
-                  class="px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 text-[11px] font-semibold shrink-0"
+                  class="px-2 py-0.5 rounded-md text-[11px] font-semibold shrink-0"
+                  :class="
+                    presentingGroup && Number(s.group_id) === Number(presentingGroup.id)
+                      ? 'bg-blue-100 text-blue-700'
+                      : 'bg-slate-100 text-slate-600'
+                  "
                 >
                   {{ s.group_name }}
                 </span>
@@ -476,27 +600,30 @@ onMounted(loadActiveSession);
             </div>
           </div>
 
+          <!-- Status: Penilai dari Kelompok Lain -->
           <div
             v-if="selectedStudentObj && !isSelfGroup"
             class="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 px-3.5 py-2.5 rounded-xl font-medium flex items-center justify-between gap-2"
           >
             <span>
               Penilai terpilih: <strong>{{ selectedStudentObj.name }}</strong> ({{ selectedStudentObj.nim }})
-              <span v-if="selectedStudentObj.group_name">
-                · {{ selectedStudentObj.group_name }}
-              </span>
+              <span v-if="selectedStudentObj.group_name"> · {{ selectedStudentObj.group_name }}</span>
             </span>
             <CheckCircle2 class="w-4 h-4 text-emerald-600 shrink-0" />
           </div>
 
+          <!-- Status: Anggota Kelompok yang Sedang Maju -> Mode Penilaian Kontribusi Setim -->
           <div
             v-if="isSelfGroup"
-            class="text-xs text-rose-700 bg-rose-50 border border-rose-200 px-3.5 py-2.5 rounded-xl font-semibold flex items-center gap-2"
+            class="text-xs text-blue-900 bg-blue-50 border border-blue-200 px-3.5 py-3 rounded-xl font-medium flex items-start gap-2.5"
           >
-            <Ban class="w-4 h-4 shrink-0" />
-            <span>
-              Kamu adalah anggota <strong>{{ presentingGroup?.name }}</strong> yang sedang maju, sehingga tidak dapat menilai kelompokmu sendiri.
-            </span>
+            <UserCheck class="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+            <div>
+              <p class="font-bold">Mode Penilaian Kontribusi Teman Setim Aktif</p>
+              <p class="text-blue-800 mt-0.5">
+                Kamu adalah anggota <strong>{{ presentingGroup?.name }}</strong> yang sedang maju. Silakan berikan penilaian objektif atas kontribusi masing-masing teman setimmu di bawah ini (kamu tidak menilai dirimu sendiri).
+              </p>
+            </div>
           </div>
         </div>
 
@@ -528,67 +655,136 @@ onMounted(loadActiveSession);
         </div>
       </div>
 
-      <!-- 3. Rubrik Penilaian (3 Kriteria: 35%, 35%, 30%) -->
-      <div class="pt-4 border-t border-slate-100 space-y-5">
-        <div class="flex items-center justify-between">
-          <label class="block text-sm font-bold text-slate-800">
-            3. Rubrik Penilaian (Skala 0 – 100)
-          </label>
-          <span class="text-xs text-slate-500">Bobot: 35% · 35% · 30%</span>
-        </div>
+      <!-- ========================================================= -->
+      <!-- MODE A: FORM PENILAIAN KONTRIBUSI TEMAN SETIM             -->
+      <!-- ========================================================= -->
+      <template v-if="isSelfGroup">
+        <div class="pt-4 border-t border-slate-100 space-y-4">
+          <div class="flex items-center justify-between gap-2">
+            <label class="block text-sm font-bold text-slate-800">
+              3. Nilai Kontribusi Teman Setim (Skala 0 – 100)
+            </label>
+            <span class="text-xs text-slate-500">{{ teammatesToRate.length }} rekan tim</span>
+          </div>
 
-        <div
-          v-for="item in criteria"
-          :key="item.key"
-          class="p-4 rounded-xl bg-slate-50/80 border border-slate-200/70 space-y-2.5"
-        >
-          <div class="flex items-start justify-between gap-3">
-            <div>
-              <div class="flex items-center gap-2">
-                <span class="font-bold text-sm text-slate-900">{{ item.label }}</span>
-                <span class="px-2 py-0.5 rounded-md bg-slate-200/80 text-slate-700 text-[11px] font-bold">
-                  Bobot {{ item.weight }}
-                </span>
+          <div
+            v-if="teammatesToRate.length === 0"
+            class="p-4 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs font-medium"
+          >
+            Tidak ada anggota lain yang terdaftar di kelompok ini untuk dinilai.
+          </div>
+
+          <div
+            v-else
+            v-for="tm in teammatesToRate"
+            :key="tm.id"
+            class="p-4 rounded-xl bg-slate-50 border border-slate-200/80 space-y-3"
+          >
+            <div class="flex items-start justify-between gap-3">
+              <div class="min-w-0">
+                <div class="font-extrabold text-sm text-slate-900 truncate">{{ tm.name }}</div>
+                <div class="text-xs text-slate-500 font-mono">{{ tm.nim }}</div>
               </div>
-              <p class="text-xs text-slate-500 mt-0.5">{{ item.desc }}</p>
+              <input
+                :value="teamRatings[tm.id]?.score ?? 0"
+                @input="sanitizeTeamScoreInput(tm.id, $event, false)"
+                @blur="sanitizeTeamScoreInput(tm.id, $event, true)"
+                type="number"
+                inputmode="numeric"
+                min="0"
+                max="100"
+                step="1"
+                class="w-20 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-center font-extrabold text-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-slate-900"
+              />
             </div>
+
             <input
-              :value="form[item.key]"
-              @input="sanitizeScoreInput(item.key, $event, false)"
-              @blur="sanitizeScoreInput(item.key, $event, true)"
-              type="number"
-              inputmode="numeric"
+              v-if="teamRatings[tm.id]"
+              v-model.number="teamRatings[tm.id].score"
+              type="range"
               min="0"
               max="100"
               step="1"
-              class="w-20 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-center font-extrabold text-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-slate-900"
+              class="w-full h-2 bg-slate-200 rounded-lg cursor-pointer accent-slate-900"
+            />
+
+            <input
+              v-if="teamRatings[tm.id]"
+              v-model="teamRatings[tm.id].note"
+              type="text"
+              placeholder="Catatan kontribusi / peran di tim (opsional)..."
+              class="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-slate-900"
             />
           </div>
-          <input
-            v-model.number="form[item.key]"
-            type="range"
-            min="0"
-            max="100"
-            step="1"
-            class="w-full h-2 bg-slate-200 rounded-lg cursor-pointer accent-slate-900"
+        </div>
+      </template>
+
+      <!-- ========================================================= -->
+      <!-- MODE B: FORM PENILAIAN PRESENTASI (UNTUK TEMAN KELAS LAIN)-->
+      <!-- ========================================================= -->
+      <template v-else>
+        <!-- 3. Rubrik Penilaian (3 Kriteria: 35%, 35%, 30%) -->
+        <div class="pt-4 border-t border-slate-100 space-y-5">
+          <div class="flex items-center justify-between">
+            <label class="block text-sm font-bold text-slate-800">
+              3. Rubrik Penilaian (Skala 0 – 100)
+            </label>
+            <span class="text-xs text-slate-500">Bobot: 35% · 35% · 30%</span>
+          </div>
+
+          <div
+            v-for="item in criteria"
+            :key="item.key"
+            class="p-4 rounded-xl bg-slate-50/80 border border-slate-200/70 space-y-2.5"
+          >
+            <div class="flex items-start justify-between gap-3">
+              <div>
+                <div class="flex items-center gap-2">
+                  <span class="font-bold text-sm text-slate-900">{{ item.label }}</span>
+                  <span class="px-2 py-0.5 rounded-md bg-slate-200/80 text-slate-700 text-[11px] font-bold">
+                    Bobot {{ item.weight }}
+                  </span>
+                </div>
+                <p class="text-xs text-slate-500 mt-0.5">{{ item.desc }}</p>
+              </div>
+              <input
+                :value="form[item.key]"
+                @input="sanitizeScoreInput(item.key, $event, false)"
+                @blur="sanitizeScoreInput(item.key, $event, true)"
+                type="number"
+                inputmode="numeric"
+                min="0"
+                max="100"
+                step="1"
+                class="w-20 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-center font-extrabold text-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-slate-900"
+              />
+            </div>
+            <input
+              v-model.number="form[item.key]"
+              type="range"
+              min="0"
+              max="100"
+              step="1"
+              class="w-full h-2 bg-slate-200 rounded-lg cursor-pointer accent-slate-900"
+            />
+          </div>
+        </div>
+
+        <!-- 4. Komentar / Masukan -->
+        <div class="pt-4 border-t border-slate-100 space-y-2">
+          <label class="block text-sm font-bold text-slate-800">
+            4. Komentar / Masukan untuk Kelompok (Opsional)
+          </label>
+          <textarea
+            v-model="form.comment"
+            rows="3"
+            placeholder="Tuliskan apresiasi atau saran perbaikan untuk presentasi kelompok ini..."
+            class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-slate-900"
           />
         </div>
-      </div>
+      </template>
 
-      <!-- 4. Komentar / Masukan -->
-      <div class="pt-4 border-t border-slate-100 space-y-2">
-        <label class="block text-sm font-bold text-slate-800">
-          4. Komentar / Masukan untuk Kelompok (Opsional)
-        </label>
-        <textarea
-          v-model="form.comment"
-          rows="3"
-          placeholder="Tuliskan apresiasi atau saran perbaikan untuk presentasi kelompok ini..."
-          class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-slate-900"
-        />
-      </div>
-
-      <!-- Alert Error Inline tepat di atas tombol Submit agar selalu terlihat -->
+      <!-- Alert Error Inline tepat di atas tombol Submit -->
       <div
         v-if="error"
         class="flex items-start gap-2.5 p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs sm:text-sm font-semibold"
@@ -597,32 +793,45 @@ onMounted(loadActiveSession);
         <span>{{ error }}</span>
       </div>
 
-      <!-- Preview Nilai Akhir & Submit -->
+      <!-- Preview Nilai & Tombol Submit -->
       <div
         class="p-4 sm:p-5 rounded-2xl bg-slate-900 text-white flex flex-col sm:flex-row items-center justify-between gap-4"
       >
         <div class="flex items-center gap-3.5">
           <div class="w-12 h-12 rounded-xl bg-white/10 flex items-center justify-center">
-            <Sparkles class="w-6 h-6 text-amber-300" />
+            <UserCheck v-if="isSelfGroup" class="w-6 h-6 text-emerald-300" />
+            <Sparkles v-else class="w-6 h-6 text-amber-300" />
           </div>
           <div>
             <div class="text-xs text-slate-300 font-medium">
-              Nilai Akhir {{ presentingGroup ? `(${presentingGroup.name})` : '' }}
+              {{
+                isSelfGroup
+                  ? `Rata-rata Kontribusi Rekan (${teammatesToRate.length} orang)`
+                  : `Nilai Akhir ${presentingGroup ? `(${presentingGroup.name})` : ''}`
+              }}
             </div>
             <div class="text-3xl font-extrabold tracking-tight mt-0.5">
-              {{ weightedTotal }}
+              {{ isSelfGroup ? avgTeamContributionGiven : weightedTotal }}
             </div>
           </div>
         </div>
 
         <button
           type="submit"
-          :disabled="submitting || !presentingGroup || isSelfGroup"
+          :disabled="submitting || !presentingGroup || (isSelfGroup && teammatesToRate.length === 0)"
           class="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-white hover:bg-slate-100 disabled:opacity-50 text-slate-900 font-bold text-sm transition cursor-pointer shadow-sm"
         >
           <Loader2 v-if="submitting" class="w-4 h-4 animate-spin" />
           <Send v-else class="w-4 h-4" />
-          <span>{{ submitting ? 'Menyimpan Penilaian...' : 'Kirim Penilaian' }}</span>
+          <span>
+            {{
+              submitting
+                ? 'Menyimpan Penilaian...'
+                : isSelfGroup
+                  ? 'Kirim Penilaian Teman Setim'
+                  : 'Kirim Penilaian'
+            }}
+          </span>
         </button>
       </div>
     </form>
@@ -638,9 +847,20 @@ onMounted(loadActiveSession);
           <CheckCircle2 class="w-9 h-9" />
         </div>
         <div class="space-y-1">
-          <h3 class="text-xl font-extrabold text-slate-900">Penilaian Berhasil Dikirim!</h3>
+          <h3 class="text-xl font-extrabold text-slate-900">
+            {{
+              successModal.mode === 'team'
+                ? 'Penilaian Kontribusi Tim Terkirim!'
+                : 'Penilaian Berhasil Dikirim!'
+            }}
+          </h3>
           <p class="text-xs text-slate-500">
-            Terima kasih <strong>{{ successModal.assessorName }}</strong>, nilai kamu sudah tercatat di sistem.
+            Terima kasih <strong>{{ successModal.assessorName }}</strong>,
+            {{
+              successModal.mode === 'team'
+                ? `nilai kontribusi untuk ${successModal.teammateCount} teman setimmu sudah tercatat.`
+                : 'nilai kamu sudah tercatat di sistem.'
+            }}
           </p>
         </div>
 
@@ -650,6 +870,9 @@ onMounted(loadActiveSession);
           </div>
           <div class="text-3xl font-extrabold text-slate-900">
             {{ successModal.score }}
+          </div>
+          <div v-if="successModal.mode === 'team'" class="text-[11px] text-slate-400">
+            Rata-rata skor kontribusi yang diberikan
           </div>
         </div>
 

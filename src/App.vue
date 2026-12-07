@@ -13,6 +13,8 @@ import {
   ExternalLink,
   ArrowLeft,
   User,
+  Layers,
+  Radio,
 } from 'lucide-vue-next';
 import { api } from './lib/api';
 
@@ -28,8 +30,14 @@ const loginLoading = ref(false);
 
 const isAdminLayout = computed(() => route.meta.layout === 'admin');
 
+const studentNavItems = [
+  { to: '/', label: 'Presentasi IoT', icon: Radio },
+  { to: '/ppk', label: 'Kontribusi PPK', icon: Layers },
+];
+
 const adminNavItems = [
-  { to: '/admin/dashboard', label: 'Dashboard Nilai', icon: LayoutDashboard },
+  { to: '/admin/dashboard', label: 'Dashboard IoT', icon: LayoutDashboard },
+  { to: '/admin/ppk', label: 'Kontribusi PPK', icon: Layers },
   { to: '/admin/kelola', label: 'Kelas & Import JSON', icon: Users },
 ];
 
@@ -107,13 +115,30 @@ onMounted(async () => {
           </div>
           <div>
             <span class="font-extrabold text-base sm:text-lg tracking-tight text-slate-900">
-              Peer Assessment Mahasiswa
+              Peer Assessment
             </span>
-            <p class="text-[11px] text-slate-500 leading-none">
-              Form Penilaian Presentasi Kelompok
+            <p class="text-[11px] text-slate-500 leading-none hidden sm:block">
+              Form Penilaian Mahasiswa
             </p>
           </div>
         </div>
+
+        <nav class="flex items-center gap-1 bg-slate-100 p-1 rounded-xl">
+          <RouterLink
+            v-for="item in studentNavItems"
+            :key="item.to"
+            :to="item.to"
+            class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs sm:text-sm font-bold transition-all"
+            :class="
+              route.path === item.to
+                ? 'bg-slate-900 text-white shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            "
+          >
+            <component :is="item.icon" class="w-3.5 h-3.5" />
+            <span>{{ item.label }}</span>
+          </RouterLink>
+        </nav>
       </div>
     </header>
 

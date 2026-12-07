@@ -755,7 +755,7 @@ app.get('/api/active-session', async (req, res) => {
         return res.json({ presenting_group: null, students: [], already_scored: false });
       }
       const grp = presentingRows[0];
-      const [students, countRows, deviceScoredRows] = await Promise.all([
+      const [students, countRows, deviceScoredRows, deviceContribRows] = await Promise.all([
         sql`
           SELECT s.*, g.name AS group_name
           FROM students s
@@ -769,10 +769,22 @@ app.get('/api/active-session', async (req, res) => {
           WHERE group_id = ${grp.id} AND device_id = ${deviceId}
           LIMIT 1
         `,
+        sql`
+          SELECT id FROM peer_contributions
+          WHERE group_id = ${grp.id} AND device_id = ${deviceId}
+          LIMIT 1
+        `,
       ]);
       const groupMembers = students.filter((s) => Number(s.group_id) === Number(grp.id));
+      const scoredMode =
+        deviceScoredRows.length > 0
+          ? 'presentation'
+          : deviceContribRows.length > 0
+            ? 'team'
+            : null;
       return res.json({
-        already_scored: deviceScoredRows.length > 0,
+        already_scored: Boolean(scoredMode),
+        scored_mode: scoredMode,
         presenting_group: {
           id: Number(grp.id),
           name: grp.name,
@@ -806,12 +818,21 @@ app.get('/api/active-session', async (req, res) => {
       }))
       .sort((a, b) => a.name.localeCompare(b.name));
     const assessmentCount = demo.assessments.filter((a) => a.group_id === grp.id).length;
-    const alreadyScored = demo.assessments.some(
+    const alreadyScoredPresentation = demo.assessments.some(
       (a) => a.group_id === grp.id && a.device_id === deviceId
     );
+    const alreadyScoredTeam = (demo.peer_contributions || []).some(
+      (c) => c.group_id === grp.id && c.device_id === deviceId
+    );
+    const scoredMode = alreadyScoredPresentation
+      ? 'presentation'
+      : alreadyScoredTeam
+        ? 'team'
+        : null;
 
     return res.json({
-      already_scored: alreadyScored,
+      already_scored: Boolean(scoredMode),
+      scored_mode: scoredMode,
       presenting_group: {
         id: grp.id,
         name: grp.name,
@@ -1864,6 +1885,535 @@ app.delete('/api/assessments/:id', requireAdmin, async (req, res) => {
   } catch (err) {
     console.error('DELETE /api/assessments/:id error:', err);
     res.status(500).json({ error: 'Gagal menghapus penilaian.' });
+  }
+});
+
+// ==========================================
+// INTRA-TEAM PEER CONTRIBUTIONS ROUTES
+// ==========================================
+
+// Submit penilaian kontribusi teman setim (oleh anggota kelompok yang sedang maju)
+app.post('/api/peer-contributions', async (req, res) => {
+  try {
+    const deviceId = getOrCreateDeviceId(req, res);
+    const group_id = Number(req.body.group_id);
+    const assessor_student_id = Number(req.body.assessor_student_id);
+    const ratings = Array.isArray(req.body.ratings) ? req.body.ratings : [];
+
+    if (!Number.isInteger(group_id) || !Number.isInteger(assessor_student_id)) {
+      return res.status(400).json({ error: 'Data kelompok atau penilai tidak valid.' });
+    }
+    if (ratings.length === 0) {
+      return res.status(400).json({ error: 'Belum ada nilai kontribusi teman setim yang diisi.' });
+    }
+
+    const parsedRatings = [];
+    const seenTargets = new Set();
+    for (const r of ratings) {
+      const targetId = Number(r.target_student_id);
+      if (!Number.isInteger(targetId)) {
+        return res.status(400).json({ error: 'ID anggota yang dinilai tidak valid.' });
+      }
+      if (targetId === assessor_student_id) {
+        return res.status(400).json({ error: 'Kamu tidak bisa menilai dirimu sendiri.' });
+      }
+      if (seenTargets.has(targetId)) continue;
+      seenTargets.add(targetId);
+
+      const score = validateScore(r.score, 'Kontribusi');
+      const note = String(r.note || '').trim().slice(0, 500);
+      parsedRatings.push({ target_student_id: targetId, score, note });
+    }
+
+    if (parsedRatings.length === 0) {
+      return res.status(400).json({ error: 'Minimal 1 teman setim harus dinilai.' });
+    }
+
+    if (isNeonConfigured) {
+      const members = await sql`
+        SELECT id, name FROM students WHERE group_id = ${group_id}
+      `;
+      const memberIds = new Set(members.map((m) => Number(m.id)));
+      if (!memberIds.has(assessor_student_id)) {
+        return res.status(403).json({
+          error: 'Hanya anggota kelompok ini yang dapat menilai kontribusi teman setimnya.',
+        });
+      }
+      for (const pr of parsedRatings) {
+        if (!memberIds.has(pr.target_student_id)) {
+          return res.status(400).json({
+            error: 'Mahasiswa yang dinilai bukan anggota kelompok ini.',
+          });
+        }
+      }
+
+      // Cek apakah penilai atau perangkat sudah pernah submit kontribusi untuk kelompok ini
+      const [existingByStudent, existingByDevice] = await Promise.all([
+        sql`
+          SELECT id FROM peer_contributions
+          WHERE group_id = ${group_id} AND assessor_student_id = ${assessor_student_id}
+          LIMIT 1
+        `,
+        sql`
+          SELECT id FROM peer_contributions
+          WHERE group_id = ${group_id} AND device_id = ${deviceId}
+          LIMIT 1
+        `,
+      ]);
+      if (existingByStudent.length > 0) {
+        return res.status(409).json({
+          error: 'Kamu sudah mengirimkan penilaian kontribusi teman setim untuk kelompok ini.',
+        });
+      }
+      if (existingByDevice.length > 0) {
+        return res.status(409).json({
+          error: 'Perangkat ini sudah mengirimkan penilaian kontribusi untuk kelompok ini.',
+        });
+      }
+
+      for (const pr of parsedRatings) {
+        await sql`
+          INSERT INTO peer_contributions (
+            group_id, assessor_student_id, target_student_id, score, note, device_id
+          )
+          VALUES (
+            ${group_id}, ${assessor_student_id}, ${pr.target_student_id}, ${pr.score}, ${pr.note}, ${deviceId}
+          )
+        `;
+      }
+      return res.status(201).json({ ok: true });
+    }
+
+    const demo = getDemoState();
+    const members = demo.students.filter((s) => Number(s.group_id) === group_id);
+    const memberIds = new Set(members.map((m) => Number(m.id)));
+    if (!memberIds.has(assessor_student_id)) {
+      return res.status(403).json({
+        error: 'Hanya anggota kelompok ini yang dapat menilai kontribusi teman setimnya.',
+      });
+    }
+    for (const pr of parsedRatings) {
+      if (!memberIds.has(pr.target_student_id)) {
+        return res.status(400).json({ error: 'Mahasiswa yang dinilai bukan anggota kelompok ini.' });
+      }
+    }
+
+    if (!demo.peer_contributions) demo.peer_contributions = [];
+    if (
+      demo.peer_contributions.some(
+        (c) => c.group_id === group_id && c.assessor_student_id === assessor_student_id
+      )
+    ) {
+      return res.status(409).json({
+        error: 'Kamu sudah mengirimkan penilaian kontribusi teman setim untuk kelompok ini.',
+      });
+    }
+    if (
+      demo.peer_contributions.some(
+        (c) => c.group_id === group_id && c.device_id === deviceId
+      )
+    ) {
+      return res.status(409).json({
+        error: 'Perangkat ini sudah mengirimkan penilaian kontribusi untuk kelompok ini.',
+      });
+    }
+
+    for (const pr of parsedRatings) {
+      demo.peer_contributions.push({
+        id: demo.nextContributionId++,
+        group_id,
+        assessor_student_id,
+        target_student_id: pr.target_student_id,
+        score: pr.score,
+        note: pr.note,
+        device_id: deviceId,
+        created_at: new Date().toISOString(),
+      });
+    }
+    return res.status(201).json({ ok: true });
+  } catch (err) {
+    if (err.code === '23505') {
+      return res.status(409).json({
+        error: 'Kamu sudah mengirimkan penilaian kontribusi teman setim untuk kelompok ini.',
+      });
+    }
+    if (err.message?.startsWith('Nilai ')) {
+      return res.status(400).json({ error: err.message });
+    }
+    console.error('POST /api/peer-contributions error:', err);
+    res.status(500).json({ error: 'Gagal menyimpan penilaian kontribusi tim.' });
+  }
+});
+
+// Ambil rekap kontribusi anggota setim untuk 1 kelompok (khusus Dosen / Admin)
+app.get('/api/groups/:id/contributions', requireAdmin, async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) return res.status(400).json({ error: 'ID kelompok tidak valid.' });
+
+    let members = [];
+    let rows = [];
+
+    if (isNeonConfigured) {
+      [members, rows] = await Promise.all([
+        sql`SELECT id, nim, name FROM students WHERE group_id = ${id} ORDER BY name ASC`,
+        sql`
+          SELECT pc.id, pc.assessor_student_id, pc.target_student_id, pc.score, pc.note, pc.created_at,
+                 a.name AS assessor_name, a.nim AS assessor_nim
+          FROM peer_contributions pc
+          JOIN students a ON a.id = pc.assessor_student_id
+          WHERE pc.group_id = ${id}
+          ORDER BY pc.created_at DESC
+        `,
+      ]);
+    } else {
+      const demo = getDemoState();
+      members = demo.students
+        .filter((s) => Number(s.group_id) === id)
+        .sort((a, b) => a.name.localeCompare(b.name));
+      rows = (demo.peer_contributions || [])
+        .filter((c) => Number(c.group_id) === id)
+        .map((c) => {
+          const assessor = demo.students.find((s) => s.id === c.assessor_student_id);
+          return {
+            ...c,
+            assessor_name: assessor?.name || 'Unknown',
+            assessor_nim: assessor?.nim || '',
+          };
+        })
+        .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+    }
+
+    const uniqueAssessors = new Set(rows.map((r) => Number(r.assessor_student_id)));
+    const memberSummaries = members.map((m) => {
+      const mid = Number(m.id);
+      const received = rows.filter((r) => Number(r.target_student_id) === mid);
+      const avgScore =
+        received.length > 0
+          ? Number(
+              (
+                received.reduce((sum, item) => sum + Number(item.score), 0) / received.length
+              ).toFixed(2)
+            )
+          : null;
+      return {
+        id: mid,
+        nim: m.nim,
+        name: m.name,
+        avg_score: avgScore,
+        rating_count: received.length,
+        ratings: received.map((r) => ({
+          id: Number(r.id),
+          assessor_name: r.assessor_name,
+          assessor_nim: r.assessor_nim,
+          score: Number(r.score),
+          note: r.note || '',
+          created_at: r.created_at,
+        })),
+      };
+    });
+
+    // Urutkan dari kontribusi tertinggi ke terendah
+    memberSummaries.sort((a, b) => {
+      if (a.avg_score === null && b.avg_score === null) return a.name.localeCompare(b.name);
+      if (a.avg_score === null) return 1;
+      if (b.avg_score === null) return -1;
+      return b.avg_score - a.avg_score;
+    });
+
+    return res.json({
+      total_assessors: uniqueAssessors.size,
+      total_members: members.length,
+      members: memberSummaries,
+    });
+  } catch (err) {
+    console.error('GET /api/groups/:id/contributions error:', err);
+    res.status(500).json({ error: 'Gagal memuat data kontribusi anggota tim.' });
+  }
+});
+
+app.delete('/api/peer-contributions/:id', requireAdmin, async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) return res.status(400).json({ error: 'ID tidak valid.' });
+
+    if (isNeonConfigured) {
+      const deleted = await sql`DELETE FROM peer_contributions WHERE id = ${id} RETURNING id`;
+      if (deleted.length === 0) return res.status(404).json({ error: 'Data tidak ditemukan.' });
+      return res.json({ deleted: true, id });
+    }
+
+    const demo = getDemoState();
+    const list = demo.peer_contributions || [];
+    const idx = list.findIndex((c) => c.id === id);
+    if (idx === -1) return res.status(404).json({ error: 'Data tidak ditemukan.' });
+    list.splice(idx, 1);
+    return res.json({ deleted: true, id });
+  } catch (err) {
+    console.error('DELETE /api/peer-contributions/:id error:', err);
+    res.status(500).json({ error: 'Gagal menghapus data kontribusi.' });
+  }
+});
+
+// ==========================================
+// MATA KULIAH: PENGEMBANGAN PLATFORM KHUSUS (PPK)
+// (Tanpa Live Presentation — Penilaian Kontribusi Teman Setim)
+// ==========================================
+
+function isPpkClass(cls) {
+  const n = String(cls?.name || '').toLowerCase();
+  const d = String(cls?.description || '').toLowerCase();
+  return n.startsWith('ppk') || d.includes('pengembangan platform khusus');
+}
+
+// Sesi publik PPK untuk Mahasiswa: pilih kelas -> cari nama/NIM -> nilai teman setim
+app.get('/api/ppk/session', async (req, res) => {
+  try {
+    const deviceId = getOrCreateDeviceId(req, res);
+    const requestedClassId = req.query.class_id ? Number(req.query.class_id) : null;
+
+    if (isNeonConfigured) {
+      const allClasses = await sql`SELECT id, name, description FROM classes ORDER BY name ASC`;
+      const ppkClasses = allClasses.filter(isPpkClass);
+
+      if (ppkClasses.length === 0) {
+        return res.json({ classes: [], selected_class_id: null, students: [], submitted_group_ids: [] });
+      }
+
+      const activeClass =
+        ppkClasses.find((c) => Number(c.id) === requestedClassId) || ppkClasses[0];
+
+      const [students, submittedRows] = await Promise.all([
+        sql`
+          SELECT s.id, s.nim, s.name, s.group_id, g.name AS group_name, g.topic AS group_topic
+          FROM students s
+          LEFT JOIN groups g ON g.id = s.group_id
+          WHERE s.class_id = ${activeClass.id}
+          ORDER BY s.name ASC
+        `,
+        sql`
+          SELECT DISTINCT group_id FROM peer_contributions
+          WHERE device_id = ${deviceId}
+        `,
+      ]);
+
+      return res.json({
+        classes: ppkClasses.map((c) => ({
+          id: Number(c.id),
+          name: c.name,
+          description: c.description || '',
+        })),
+        selected_class_id: Number(activeClass.id),
+        students: students.map((s) => ({
+          id: Number(s.id),
+          nim: s.nim,
+          name: s.name,
+          group_id: s.group_id ? Number(s.group_id) : null,
+          group_name: s.group_name || null,
+          group_topic: s.group_topic || '',
+        })),
+        submitted_group_ids: submittedRows.map((r) => Number(r.group_id)),
+      });
+    }
+
+    const demo = getDemoState();
+    const ppkClasses = demo.classes.filter(isPpkClass);
+    if (ppkClasses.length === 0) {
+      return res.json({ classes: [], selected_class_id: null, students: [], submitted_group_ids: [] });
+    }
+    const activeClass =
+      ppkClasses.find((c) => Number(c.id) === requestedClassId) || ppkClasses[0];
+    const students = demo.students
+      .filter((s) => Number(s.class_id) === Number(activeClass.id))
+      .map((s) => {
+        const g = demo.groups.find((x) => x.id === s.group_id);
+        return {
+          id: s.id,
+          nim: s.nim,
+          name: s.name,
+          group_id: s.group_id || null,
+          group_name: g?.name || null,
+          group_topic: g?.topic || '',
+        };
+      })
+      .sort((a, b) => a.name.localeCompare(b.name));
+    const submittedGroupIds = Array.from(
+      new Set(
+        (demo.peer_contributions || [])
+          .filter((c) => c.device_id === deviceId)
+          .map((c) => Number(c.group_id))
+      )
+    );
+    return res.json({
+      classes: ppkClasses,
+      selected_class_id: activeClass.id,
+      students,
+      submitted_group_ids: submittedGroupIds,
+    });
+  } catch (err) {
+    console.error('GET /api/ppk/session error:', err);
+    res.status(500).json({ error: 'Gagal memuat data sesi PPK.' });
+  }
+});
+
+// Dashboard Admin khusus Pengembangan Platform Khusus (PPK)
+app.get('/api/ppk/dashboard', requireAdmin, async (req, res) => {
+  try {
+    const filterClassId = req.query.class_id ? Number(req.query.class_id) : null;
+
+    let allClasses = [];
+    let allGroups = [];
+    let allStudents = [];
+    let allContribs = [];
+
+    if (isNeonConfigured) {
+      [allClasses, allGroups, allStudents, allContribs] = await Promise.all([
+        sql`SELECT id, name, description FROM classes ORDER BY name ASC`,
+        sql`SELECT id, class_id, name, topic, members FROM groups ORDER BY id ASC`,
+        sql`SELECT id, class_id, group_id, nim, name FROM students ORDER BY name ASC`,
+        sql`SELECT id, group_id, assessor_student_id, target_student_id, score, note, created_at FROM peer_contributions ORDER BY created_at DESC`,
+      ]);
+    } else {
+      const demo = getDemoState();
+      allClasses = demo.classes;
+      allGroups = demo.groups;
+      allStudents = demo.students;
+      allContribs = demo.peer_contributions || [];
+    }
+
+    const ppkClasses = allClasses.filter(isPpkClass);
+    const ppkClassIds = new Set(ppkClasses.map((c) => Number(c.id)));
+    const classMap = new Map(ppkClasses.map((c) => [Number(c.id), c]));
+
+    const ppkGroupsAll = allGroups.filter((g) => ppkClassIds.has(Number(g.class_id)));
+    const ppkStudentsAll = allStudents.filter((s) => ppkClassIds.has(Number(s.class_id)));
+    const studentMap = new Map(ppkStudentsAll.map((s) => [Number(s.id), s]));
+
+    const targetGroups = filterClassId
+      ? ppkGroupsAll.filter((g) => Number(g.class_id) === filterClassId)
+      : ppkGroupsAll;
+    const targetGroupIds = new Set(targetGroups.map((g) => Number(g.id)));
+    const targetStudents = filterClassId
+      ? ppkStudentsAll.filter((s) => Number(s.class_id) === filterClassId)
+      : ppkStudentsAll;
+    const targetContribs = allContribs.filter((c) => targetGroupIds.has(Number(c.group_id)));
+
+    const assessorsSet = new Set(targetContribs.map((c) => Number(c.assessor_student_id)));
+    const allStudentSummaries = [];
+
+    const groupCards = targetGroups.map((g) => {
+      const gid = Number(g.id);
+      const cls = classMap.get(Number(g.class_id));
+      const gMembers = targetStudents.filter((s) => Number(s.group_id) === gid);
+      const gContribs = targetContribs.filter((c) => Number(c.group_id) === gid);
+      const gAssessors = new Set(gContribs.map((c) => Number(c.assessor_student_id)));
+
+      const memberStats = gMembers.map((m) => {
+        const mid = Number(m.id);
+        const received = gContribs.filter((c) => Number(c.target_student_id) === mid);
+        const avgScore =
+          received.length > 0
+            ? Number(
+                (
+                  received.reduce((sum, item) => sum + Number(item.score), 0) / received.length
+                ).toFixed(2)
+              )
+            : null;
+        const stat = {
+          id: mid,
+          nim: m.nim,
+          name: m.name,
+          class_name: cls?.name || '',
+          group_id: gid,
+          group_name: g.name,
+          group_topic: g.topic || '',
+          avg_score: avgScore,
+          rating_count: received.length,
+          has_submitted: gAssessors.has(mid),
+          ratings: received.map((r) => {
+            const assessor = studentMap.get(Number(r.assessor_student_id));
+            return {
+              id: Number(r.id),
+              assessor_name: assessor?.name || 'Rekan Tim',
+              assessor_nim: assessor?.nim || '',
+              score: Number(r.score),
+              note: r.note || '',
+              created_at: r.created_at,
+            };
+          }),
+        };
+        allStudentSummaries.push(stat);
+        return stat;
+      });
+
+      const scoredMembers = memberStats.filter((m) => m.avg_score !== null);
+      const groupAvg =
+        scoredMembers.length > 0
+          ? Number(
+              (
+                scoredMembers.reduce((sum, m) => sum + m.avg_score, 0) / scoredMembers.length
+              ).toFixed(2)
+            )
+          : null;
+
+      return {
+        id: gid,
+        class_id: Number(g.class_id),
+        class_name: cls?.name || '',
+        name: g.name,
+        topic: g.topic || '',
+        member_count: gMembers.length,
+        submitted_count: gAssessors.size,
+        avg_score: groupAvg,
+        members: memberStats,
+      };
+    });
+
+    const scoredAll = allStudentSummaries
+      .filter((s) => s.avg_score !== null)
+      .sort((a, b) => b.avg_score - a.avg_score);
+
+    const highestStudent = scoredAll.length > 0 ? scoredAll[0] : null;
+    const lowestStudent = scoredAll.length > 0 ? scoredAll[scoredAll.length - 1] : null;
+    const overallAverage =
+      scoredAll.length > 0
+        ? Number(
+            (scoredAll.reduce((sum, s) => sum + s.avg_score, 0) / scoredAll.length).toFixed(2)
+          )
+        : null;
+
+    const classSummaries = ppkClasses.map((c) => {
+      const cid = Number(c.id);
+      const cGroups = ppkGroupsAll.filter((g) => Number(g.class_id) === cid);
+      const cGroupIds = new Set(cGroups.map((g) => Number(g.id)));
+      const cStudents = ppkStudentsAll.filter((s) => Number(s.class_id) === cid);
+      const cContribs = allContribs.filter((x) => cGroupIds.has(Number(x.group_id)));
+      const cAssessors = new Set(cContribs.map((x) => Number(x.assessor_student_id)));
+      return {
+        id: cid,
+        name: c.name,
+        description: c.description || '',
+        group_count: cGroups.length,
+        student_count: cStudents.length,
+        submitted_students: cAssessors.size,
+      };
+    });
+
+    return res.json({
+      classes: classSummaries,
+      summary: {
+        total_groups: targetGroups.length,
+        total_students: targetStudents.length,
+        total_assessors: assessorsSet.size,
+        overall_average: overallAverage,
+        highest_student: highestStudent,
+        lowest_student: lowestStudent,
+      },
+      groups: groupCards,
+    });
+  } catch (err) {
+    console.error('GET /api/ppk/dashboard error:', err);
+    res.status(500).json({ error: 'Gagal memuat dashboard PPK.' });
   }
 });
 

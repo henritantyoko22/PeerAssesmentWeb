@@ -42,8 +42,14 @@ const groups = ref([]);
 
 // Detail modal state
 const selectedGroup = ref(null);
+const detailTab = ref('presentation'); // 'presentation' | 'contributions'
 const detailLoading = ref(false);
 const detailAssessments = ref([]);
+const detailContributions = ref({
+  total_assessors: 0,
+  total_members: 0,
+  members: [],
+});
 
 const selectedClassObj = computed(() =>
   classes.value.find((c) => String(c.id) === String(selectedClassId.value))
@@ -70,11 +76,21 @@ watch(selectedClassId, () => {
 
 async function openGroupDetail(group) {
   selectedGroup.value = group;
+  detailTab.value = 'presentation';
   detailLoading.value = true;
   detailAssessments.value = [];
+  detailContributions.value = { total_assessors: 0, total_members: 0, members: [] };
   try {
-    const res = await api.getGroupAssessments(group.id);
-    detailAssessments.value = res.assessments;
+    const [res, contribRes] = await Promise.all([
+      api.getGroupAssessments(group.id),
+      api.getGroupContributions(group.id),
+    ]);
+    detailAssessments.value = res.assessments || [];
+    detailContributions.value = contribRes || {
+      total_assessors: 0,
+      total_members: 0,
+      members: [],
+    };
   } catch (err) {
     error.value = err.message;
   } finally {
@@ -85,6 +101,20 @@ async function openGroupDetail(group) {
 function closeDetail() {
   selectedGroup.value = null;
   detailAssessments.value = [];
+  detailContributions.value = { total_assessors: 0, total_members: 0, members: [] };
+}
+
+async function handleDeleteContribution(contribId) {
+  if (!confirm('Hapus penilaian kontribusi ini?')) return;
+  try {
+    await api.deletePeerContribution(contribId);
+    if (selectedGroup.value) {
+      const contribRes = await api.getGroupContributions(selectedGroup.value.id);
+      detailContributions.value = contribRes;
+    }
+  } catch (err) {
+    alert(err.message);
+  }
 }
 
 async function handleDeleteAssessment(assessmentId) {
@@ -621,73 +651,181 @@ onMounted(loadDashboard);
           </button>
         </div>
 
+        <!-- Tabs Detail Modal: Penilaian Presentasi vs Kontribusi Anggota Setim -->
+        <div class="px-5 pt-3 border-b border-slate-100 flex items-center gap-2 bg-slate-50/70">
+          <button
+            type="button"
+            @click="detailTab = 'presentation'"
+            class="px-3.5 py-2 text-xs font-bold border-b-2 transition cursor-pointer"
+            :class="
+              detailTab === 'presentation'
+                ? 'border-slate-900 text-slate-900'
+                : 'border-transparent text-slate-500 hover:text-slate-800'
+            "
+          >
+            Penilaian Presentasi ({{ detailAssessments.length }})
+          </button>
+          <button
+            type="button"
+            @click="detailTab = 'contributions'"
+            class="px-3.5 py-2 text-xs font-bold border-b-2 transition cursor-pointer"
+            :class="
+              detailTab === 'contributions'
+                ? 'border-slate-900 text-slate-900'
+                : 'border-transparent text-slate-500 hover:text-slate-800'
+            "
+          >
+            Kontribusi Anggota Setim ({{ detailContributions.total_assessors }}/{{ detailContributions.total_members }} menilai)
+          </button>
+        </div>
+
         <div class="p-5 overflow-y-auto space-y-3 flex-1">
           <div v-if="detailLoading" class="py-10 text-center text-sm text-slate-400">
-            Memuat daftar penilaian individu...
+            Memuat detail penilaian...
           </div>
-          <div
-            v-else-if="detailAssessments.length === 0"
-            class="py-10 text-center text-sm text-slate-500"
-          >
-            Belum ada penilaian individu yang masuk untuk kelompok ini.
-          </div>
-          <div
-            v-else
-            v-for="item in detailAssessments"
-            :key="item.id"
-            class="p-4 rounded-xl border border-slate-200/80 bg-slate-50/50 space-y-2.5"
-          >
-            <div class="flex items-start justify-between gap-3">
-              <div>
-                <div class="font-bold text-slate-900 text-sm">
-                  {{ item.assessor_name }}
-                  <span v-if="item.assessor_nim" class="text-xs font-normal text-slate-500">
-                    ({{ item.assessor_nim }})
-                  </span>
-                </div>
-                <div class="text-[11px] text-slate-500">
-                  <span v-if="item.assessor_group_name">Asal: {{ item.assessor_group_name }} · </span>
-                  {{ new Date(item.created_at).toLocaleString('id-ID') }}
-                </div>
-              </div>
-              <div class="flex items-center gap-2">
-                <span class="px-2.5 py-1 rounded-lg bg-indigo-100 text-indigo-800 font-extrabold text-sm">
-                  {{ formatScore(item.total_score) }}
-                </span>
-                <button
-                  v-if="adminAuth.isAdmin.value"
-                  @click="handleDeleteAssessment(item.id)"
-                  class="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
-                  title="Hapus penilaian ini (Khusus Dosen)"
-                >
-                  <Trash2 class="w-4 h-4" />
-                </button>
-              </div>
-            </div>
 
-            <div class="grid grid-cols-3 gap-2 text-xs">
-              <div class="bg-white rounded-lg p-2 border border-slate-100">
-                <span class="text-slate-400 block">Materi (35%)</span>
-                <span class="font-bold text-slate-800">{{ item.score_materi }}</span>
-              </div>
-              <div class="bg-white rounded-lg p-2 border border-slate-100">
-                <span class="text-slate-400 block">Penyampaian (35%)</span>
-                <span class="font-bold text-slate-800">{{ item.score_penyampaian }}</span>
-              </div>
-              <div class="bg-white rounded-lg p-2 border border-slate-100">
-                <span class="text-slate-400 block">Visual (30%)</span>
-                <span class="font-bold text-slate-800">{{ item.score_visual }}</span>
-              </div>
-            </div>
-
+          <!-- TAB 1: PENILAIAN PRESENTASI (DARI TEMAN KELAS) -->
+          <template v-else-if="detailTab === 'presentation'">
             <div
-              v-if="item.comment"
-              class="flex items-start gap-2 text-xs text-slate-600 bg-white p-2.5 rounded-lg border border-slate-100"
+              v-if="detailAssessments.length === 0"
+              class="py-10 text-center text-sm text-slate-500"
             >
-              <MessageSquare class="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
-              <span>{{ item.comment }}</span>
+              Belum ada penilaian presentasi yang masuk untuk kelompok ini.
             </div>
-          </div>
+            <div
+              v-else
+              v-for="item in detailAssessments"
+              :key="item.id"
+              class="p-4 rounded-xl border border-slate-200/80 bg-slate-50/50 space-y-2.5"
+            >
+              <div class="flex items-start justify-between gap-3">
+                <div>
+                  <div class="font-bold text-slate-900 text-sm">
+                    {{ item.assessor_name }}
+                    <span v-if="item.assessor_nim" class="text-xs font-normal text-slate-500">
+                      ({{ item.assessor_nim }})
+                    </span>
+                  </div>
+                  <div class="text-[11px] text-slate-500">
+                    <span v-if="item.assessor_group_name">Asal: {{ item.assessor_group_name }} · </span>
+                    {{ new Date(item.created_at).toLocaleString('id-ID') }}
+                  </div>
+                </div>
+                <div class="flex items-center gap-2">
+                  <span class="px-2.5 py-1 rounded-lg bg-indigo-100 text-indigo-800 font-extrabold text-sm">
+                    {{ formatScore(item.total_score) }}
+                  </span>
+                  <button
+                    v-if="adminAuth.isAdmin.value"
+                    @click="handleDeleteAssessment(item.id)"
+                    class="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+                    title="Hapus penilaian ini (Khusus Dosen)"
+                  >
+                    <Trash2 class="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div class="grid grid-cols-3 gap-2 text-xs">
+                <div class="bg-white rounded-lg p-2 border border-slate-100">
+                  <span class="text-slate-400 block">Materi (35%)</span>
+                  <span class="font-bold text-slate-800">{{ item.score_materi }}</span>
+                </div>
+                <div class="bg-white rounded-lg p-2 border border-slate-100">
+                  <span class="text-slate-400 block">Penyampaian (35%)</span>
+                  <span class="font-bold text-slate-800">{{ item.score_penyampaian }}</span>
+                </div>
+                <div class="bg-white rounded-lg p-2 border border-slate-100">
+                  <span class="text-slate-400 block">Visual (30%)</span>
+                  <span class="font-bold text-slate-800">{{ item.score_visual }}</span>
+                </div>
+              </div>
+
+              <div
+                v-if="item.comment"
+                class="flex items-start gap-2 text-xs text-slate-600 bg-white p-2.5 rounded-lg border border-slate-100"
+              >
+                <MessageSquare class="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
+                <span>{{ item.comment }}</span>
+              </div>
+            </div>
+          </template>
+
+          <!-- TAB 2: KONTRIBUSI ANGGOTA SETIM -->
+          <template v-else>
+            <div
+              v-if="detailContributions.members.length === 0"
+              class="py-10 text-center text-sm text-slate-500"
+            >
+              Belum ada anggota terdaftar di kelompok ini.
+            </div>
+            <div
+              v-else
+              v-for="m in detailContributions.members"
+              :key="m.id"
+              class="p-4 rounded-xl border border-slate-200/80 bg-slate-50/60 space-y-3"
+            >
+              <div class="flex items-center justify-between gap-3">
+                <div class="min-w-0">
+                  <div class="font-extrabold text-slate-900 text-sm truncate">{{ m.name }}</div>
+                  <div class="text-xs text-slate-500 font-mono">{{ m.nim }}</div>
+                </div>
+                <div class="text-right shrink-0">
+                  <span
+                    class="inline-block px-2.5 py-1 rounded-lg font-extrabold text-sm"
+                    :class="
+                      m.avg_score === null
+                        ? 'bg-slate-100 text-slate-500'
+                        : m.avg_score >= 80
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : m.avg_score >= 65
+                            ? 'bg-blue-100 text-blue-800'
+                            : 'bg-rose-100 text-rose-800'
+                    "
+                  >
+                    {{ formatScore(m.avg_score) }}
+                  </span>
+                  <div class="text-[11px] text-slate-400 mt-0.5">
+                    Dari {{ m.rating_count }} rekan setim
+                  </div>
+                </div>
+              </div>
+
+              <div class="w-full h-2 bg-slate-200 rounded-full overflow-hidden">
+                <div
+                  class="h-full rounded-full transition-all duration-300"
+                  :class="scoreColor(m.avg_score)"
+                  :style="{ width: `${m.avg_score ?? 0}%` }"
+                />
+              </div>
+
+              <div v-if="m.ratings.length === 0" class="text-xs text-slate-400 italic">
+                Belum ada penilaian kontribusi dari rekan setim.
+              </div>
+              <div v-else class="space-y-1.5">
+                <div
+                  v-for="r in m.ratings"
+                  :key="r.id"
+                  class="bg-white rounded-lg px-3 py-2 border border-slate-100 flex items-start justify-between gap-2 text-xs"
+                >
+                  <div class="min-w-0">
+                    <span class="font-bold text-slate-800">{{ r.assessor_name }}</span>
+                    <span class="text-slate-400"> menilai </span>
+                    <strong class="text-slate-900">{{ r.score }}</strong>
+                    <p v-if="r.note" class="text-slate-600 mt-0.5">"{{ r.note }}"</p>
+                  </div>
+                  <button
+                    v-if="adminAuth.isAdmin.value"
+                    @click="handleDeleteContribution(r.id)"
+                    class="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 shrink-0 cursor-pointer"
+                    title="Hapus nilai kontribusi ini"
+                  >
+                    <Trash2 class="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            </div>
+          </template>
         </div>
       </div>
     </div>

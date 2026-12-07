@@ -70,3 +70,22 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_unique_device_per_group
 
 CREATE INDEX IF NOT EXISTS idx_assessments_group_id
   ON assessments (group_id);
+
+-- Penilaian kontribusi antar teman setim (intra-team peer assessment)
+CREATE TABLE IF NOT EXISTS peer_contributions (
+  id SERIAL PRIMARY KEY,
+  group_id INTEGER NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+  assessor_student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+  target_student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+  score NUMERIC(5, 2) NOT NULL CHECK (score >= 0 AND score <= 100),
+  note TEXT NOT NULL DEFAULT '',
+  device_id VARCHAR(120) NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CHECK (assessor_student_id <> target_student_id)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_unique_peer_contribution
+  ON peer_contributions (group_id, assessor_student_id, target_student_id);
+
+CREATE INDEX IF NOT EXISTS idx_peer_contributions_group_id
+  ON peer_contributions (group_id);
