@@ -352,8 +352,8 @@ const ppkData = [
         name: 'Kelompok 11',
         topic: 'Lab C2',
         members: [
-          { nim: '24060124140173', name: 'Mahasiswa 24060124140173' },
-          { nim: '24060124140147', name: 'Adel Rayyan Hakim' },
+          { nim: '24060124140173', name: 'Adel Rayyan Hakim' },
+          { nim: '24060124140147', name: 'Ammar Rozan Rusyaidan' },
           { nim: '24060124140132', name: 'Puti Shasta Khafiyani' },
           { nim: '24060124130066', name: 'Silvani Salsabilla' },
         ],
