@@ -2212,6 +2212,118 @@ app.delete('/api/peer-contributions/:id', requireAdmin, async (req, res) => {
   }
 });
 
+// Admin edit nilai kontribusi yang sudah ada
+app.patch('/api/peer-contributions/:id', requireAdmin, async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) return res.status(400).json({ error: 'ID tidak valid.' });
+
+    const score = validateScore(req.body.score, 'Kontribusi');
+    const note = req.body.note !== undefined ? String(req.body.note || '').trim().slice(0, 500) : undefined;
+
+    if (isNeonConfigured) {
+      const existing = await sql`SELECT * FROM peer_contributions WHERE id = ${id}`;
+      if (existing.length === 0) return res.status(404).json({ error: 'Data kontribusi tidak ditemukan.' });
+      const nextNote = note !== undefined ? note : existing[0].note;
+      const updated = await sql`
+        UPDATE peer_contributions
+        SET score = ${score}, note = ${nextNote}
+        WHERE id = ${id}
+        RETURNING id, group_id, assessor_student_id, target_student_id, score, note, created_at
+      `;
+      return res.json({ ok: true, contribution: updated[0] });
+    }
+
+    const demo = getDemoState();
+    const item = (demo.peer_contributions || []).find((c) => c.id === id);
+    if (!item) return res.status(404).json({ error: 'Data kontribusi tidak ditemukan.' });
+    item.score = score;
+    if (note !== undefined) item.note = note;
+    return res.json({ ok: true, contribution: item });
+  } catch (err) {
+    if (err.message?.startsWith('Nilai ')) {
+      return res.status(400).json({ error: err.message });
+    }
+    console.error('PATCH /api/peer-contributions/:id error:', err);
+    res.status(500).json({ error: 'Gagal memperbarui nilai kontribusi.' });
+  }
+});
+
+// Admin menambahkan / memperbarui nilai kontribusi untuk mahasiswa tertentu (tanpa batasan device)
+app.post('/api/admin/peer-contributions', requireAdmin, async (req, res) => {
+  try {
+    const group_id = Number(req.body.group_id);
+    const assessor_student_id = Number(req.body.assessor_student_id);
+    const target_student_id = Number(req.body.target_student_id);
+    const score = validateScore(req.body.score, 'Kontribusi');
+    const note = String(req.body.note || '').trim().slice(0, 500);
+
+    if (
+      !Number.isInteger(group_id) ||
+      !Number.isInteger(assessor_student_id) ||
+      !Number.isInteger(target_student_id)
+    ) {
+      return res.status(400).json({ error: 'Data kelompok, penilai, dan mahasiswa tujuan wajib dipilih.' });
+    }
+    if (assessor_student_id === target_student_id) {
+      return res.status(400).json({ error: 'Penilai dan mahasiswa yang dinilai tidak boleh sama.' });
+    }
+
+    if (isNeonConfigured) {
+      const members = await sql`SELECT id FROM students WHERE group_id = ${group_id}`;
+      const memberIds = new Set(members.map((m) => Number(m.id)));
+      if (!memberIds.has(assessor_student_id) || !memberIds.has(target_student_id)) {
+        return res.status(400).json({ error: 'Penilai dan target harus merupakan anggota kelompok ini.' });
+      }
+
+      const upserted = await sql`
+        INSERT INTO peer_contributions (
+          group_id, assessor_student_id, target_student_id, score, note, device_id
+        )
+        VALUES (
+          ${group_id}, ${assessor_student_id}, ${target_student_id}, ${score}, ${note}, ''
+        )
+        ON CONFLICT (group_id, assessor_student_id, target_student_id)
+        DO UPDATE SET score = EXCLUDED.score, note = EXCLUDED.note
+        RETURNING id, group_id, assessor_student_id, target_student_id, score, note, created_at
+      `;
+      return res.status(201).json({ ok: true, contribution: upserted[0] });
+    }
+
+    const demo = getDemoState();
+    if (!demo.peer_contributions) demo.peer_contributions = [];
+    const existing = demo.peer_contributions.find(
+      (c) =>
+        c.group_id === group_id &&
+        c.assessor_student_id === assessor_student_id &&
+        c.target_student_id === target_student_id
+    );
+    if (existing) {
+      existing.score = score;
+      existing.note = note;
+      return res.status(201).json({ ok: true, contribution: existing });
+    }
+    const created = {
+      id: demo.nextContributionId++,
+      group_id,
+      assessor_student_id,
+      target_student_id,
+      score,
+      note,
+      device_id: '',
+      created_at: new Date().toISOString(),
+    };
+    demo.peer_contributions.push(created);
+    return res.status(201).json({ ok: true, contribution: created });
+  } catch (err) {
+    if (err.message?.startsWith('Nilai ')) {
+      return res.status(400).json({ error: err.message });
+    }
+    console.error('POST /api/admin/peer-contributions error:', err);
+    res.status(500).json({ error: 'Gagal menyimpan nilai kontribusi.' });
+  }
+});
+
 // ==========================================
 // MATA KULIAH: PENGEMBANGAN PLATFORM KHUSUS (PPK)
 // (Tanpa Live Presentation — Penilaian Kontribusi Teman Setim)

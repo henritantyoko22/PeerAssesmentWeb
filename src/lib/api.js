@@ -101,6 +101,10 @@ export const api = {
   getGroupContributions: (id) => request(`/groups/${id}/contributions`),
   submitPeerContributions: (payload) =>
     request('/peer-contributions', { method: 'POST', body: JSON.stringify(payload) }),
+  updatePeerContribution: (id, payload) =>
+    request(`/peer-contributions/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+  adminUpsertPeerContribution: (payload) =>
+    request('/admin/peer-contributions', { method: 'POST', body: JSON.stringify(payload) }),
   deletePeerContribution: (id) => request(`/peer-contributions/${id}`, { method: 'DELETE' }),
 
   // Mata Kuliah Pengembangan Platform Khusus (PPK — Tanpa Live Presentation)

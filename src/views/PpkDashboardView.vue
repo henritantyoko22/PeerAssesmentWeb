@@ -12,6 +12,10 @@ import {
   CheckCircle2,
   Clock,
   Layers,
+  Pencil,
+  Plus,
+  X,
+  Save,
 } from 'lucide-vue-next';
 import { api } from '../lib/api';
 
@@ -30,6 +34,11 @@ const summary = ref({
   lowest_student: null,
 });
 const groups = ref([]);
+
+// Modal Edit / Tambah Nilai Kontribusi oleh Admin
+const contribModal = ref(null); // { mode: 'edit' | 'add', id?, group, targetMember, assessorId, assessorName?, score, note }
+const savingContrib = ref(false);
+const contribError = ref('');
 
 const selectedClassObj = computed(() =>
   classes.value.find((c) => String(c.id) === String(selectedClassId.value))
@@ -74,6 +83,94 @@ async function handleDeleteContribution(contribId) {
     await loadPpkDashboard();
   } catch (err) {
     alert(err.message);
+  }
+}
+
+function openEditContribution(group, member, rating) {
+  contribError.value = '';
+  contribModal.value = {
+    mode: 'edit',
+    id: rating.id,
+    group,
+    targetMember: member,
+    assessorName: rating.assessor_name,
+    score: Number(rating.score),
+    note: rating.note || '',
+  };
+}
+
+function openAddContribution(group, member) {
+  contribError.value = '';
+  const peers = group.members.filter((x) => Number(x.id) !== Number(member.id));
+  contribModal.value = {
+    mode: 'add',
+    group,
+    targetMember: member,
+    peers,
+    assessorId: peers[0]?.id || '',
+    score: 80,
+    note: '',
+  };
+}
+
+function closeContribModal() {
+  contribModal.value = null;
+  contribError.value = '';
+}
+
+function sanitizeModalScore(event, isBlur = false) {
+  if (!contribModal.value) return;
+  const raw = event?.target?.value ?? contribModal.value.score;
+  if (raw === '' || raw === null || raw === undefined) {
+    if (isBlur) contribModal.value.score = 0;
+    return;
+  }
+  let num = Number(raw);
+  if (!Number.isFinite(num)) num = 0;
+  if (num < 0) num = 0;
+  if (num > 100) num = 100;
+  contribModal.value.score = Math.round(num);
+  if (event?.target && String(event.target.value) !== String(contribModal.value.score)) {
+    event.target.value = String(contribModal.value.score);
+  }
+}
+
+async function handleSaveContribution() {
+  if (!contribModal.value) return;
+  contribError.value = '';
+  const scoreVal = Number(contribModal.value.score);
+  if (!Number.isFinite(scoreVal) || scoreVal < 0 || scoreVal > 100) {
+    contribError.value = 'Nilai kontribusi harus antara 0 sampai 100.';
+    return;
+  }
+
+  savingContrib.value = true;
+  try {
+    if (contribModal.value.mode === 'edit') {
+      await api.updatePeerContribution(contribModal.value.id, {
+        score: scoreVal,
+        note: String(contribModal.value.note || '').trim(),
+      });
+    } else {
+      if (!contribModal.value.assessorId) {
+        contribError.value = 'Pilih penilai (rekan setim) terlebih dahulu.';
+        savingContrib.value = false;
+        return;
+      }
+      await api.adminUpsertPeerContribution({
+        group_id: Number(contribModal.value.group.id),
+        assessor_student_id: Number(contribModal.value.assessorId),
+        target_student_id: Number(contribModal.value.targetMember.id),
+        score: scoreVal,
+        note: String(contribModal.value.note || '').trim(),
+      });
+    }
+    closeContribModal();
+    await loadPpkDashboard();
+  } catch (err) {
+    contribError.value = err.message || 'Gagal menyimpan nilai kontribusi.';
+  } finally {
+    savingContrib.value = false;
   }
 }
 
@@ -393,22 +490,34 @@ onMounted(loadPpkDashboard);
                 </div>
                 <div class="text-[11px] text-slate-500 font-mono">{{ m.nim }}</div>
               </div>
-              <div class="text-right shrink-0">
-                <span
-                  class="inline-block px-2 py-0.5 rounded-lg font-extrabold text-xs"
-                  :class="
-                    m.avg_score === null
-                      ? 'bg-slate-200 text-slate-600'
-                      : m.avg_score >= 80
-                        ? 'bg-emerald-100 text-emerald-800'
-                        : m.avg_score >= 65
-                          ? 'bg-blue-100 text-blue-800'
-                          : 'bg-rose-100 text-rose-800'
-                  "
+              <div class="flex items-center gap-2 shrink-0">
+                <div class="text-right">
+                  <span
+                    class="inline-block px-2 py-0.5 rounded-lg font-extrabold text-xs"
+                    :class="
+                      m.avg_score === null
+                        ? 'bg-slate-200 text-slate-600'
+                        : m.avg_score >= 80
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : m.avg_score >= 65
+                            ? 'bg-blue-100 text-blue-800'
+                            : 'bg-rose-100 text-rose-800'
+                    "
+                  >
+                    {{ formatScore(m.avg_score) }}
+                  </span>
+                  <div class="text-[10px] text-slate-400">{{ m.rating_count }} penilai</div>
+                </div>
+                <button
+                  v-if="g.members.length > 1"
+                  type="button"
+                  @click="openAddContribution(g, m)"
+                  class="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 text-[11px] font-bold transition cursor-pointer"
+                  title="Input / edit nilai kontribusi untuk mahasiswa ini"
                 >
-                  {{ formatScore(m.avg_score) }}
-                </span>
-                <div class="text-[10px] text-slate-400">{{ m.rating_count }} penilai</div>
+                  <Plus class="w-3 h-3" />
+                  <span>Nilai</span>
+                </button>
               </div>
             </div>
 
@@ -431,18 +540,147 @@ onMounted(loadPpkDashboard);
                   <strong class="text-slate-900">{{ r.score }}</strong>
                   <span v-if="r.note" class="text-slate-500"> — "{{ r.note }}"</span>
                 </div>
-                <button
-                  type="button"
-                  @click="handleDeleteContribution(r.id)"
-                  class="p-0.5 text-slate-400 hover:text-rose-600 cursor-pointer shrink-0"
-                  title="Hapus nilai ini"
-                >
-                  <Trash2 class="w-3 h-3" />
-                </button>
+                <div class="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    @click="openEditContribution(g, m, r)"
+                    class="p-1 rounded text-slate-400 hover:text-slate-800 hover:bg-slate-100 cursor-pointer"
+                    title="Edit nilai ini"
+                  >
+                    <Pencil class="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    @click="handleDeleteContribution(r.id)"
+                    class="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                    title="Hapus nilai ini"
+                  >
+                    <Trash2 class="w-3 h-3" />
+                  </button>
+                </div>
               </div>
             </div>
           </div>
         </div>
+      </div>
+    </div>
+
+    <!-- MODAL EDIT / TAMBAH NILAI KONTRIBUSI (ADMIN) -->
+    <div
+      v-if="contribModal"
+      class="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
+      @click.self="closeContribModal"
+    >
+      <div class="bg-white rounded-2xl shadow-2xl max-w-md w-full overflow-hidden">
+        <div class="p-5 border-b border-slate-100 flex items-start justify-between gap-3">
+          <div>
+            <span class="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[11px] font-bold">
+              {{ contribModal.group.class_name }} · {{ contribModal.group.name }}
+            </span>
+            <h3 class="text-base font-extrabold text-slate-900 mt-1">
+              {{ contribModal.mode === 'edit' ? 'Edit Nilai Kontribusi' : 'Input Nilai Kontribusi' }}
+            </h3>
+            <p class="text-xs text-slate-500 mt-0.5">
+              Mahasiswa dinilai: <strong>{{ contribModal.targetMember.name }}</strong>
+              ({{ contribModal.targetMember.nim }})
+            </p>
+          </div>
+          <button
+            type="button"
+            @click="closeContribModal"
+            class="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+          >
+            <X class="w-5 h-5" />
+          </button>
+        </div>
+
+        <form @submit.prevent="handleSaveContribution" class="p-5 space-y-4">
+          <div
+            v-if="contribError"
+            class="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold"
+          >
+            {{ contribError }}
+          </div>
+
+          <div v-if="contribModal.mode === 'edit'" class="text-xs text-slate-600 bg-slate-50 px-3 py-2 rounded-xl border border-slate-200">
+            Penilai: <strong class="text-slate-900">{{ contribModal.assessorName }}</strong>
+          </div>
+
+          <div v-else>
+            <label class="block text-xs font-bold text-slate-600 mb-1">
+              Penilai (Atas Nama Rekan Setim) *
+            </label>
+            <select
+              v-model="contribModal.assessorId"
+              required
+              class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-slate-900"
+            >
+              <option v-for="p in contribModal.peers" :key="p.id" :value="p.id">
+                {{ p.name }} ({{ p.nim }})
+              </option>
+            </select>
+            <p class="text-[11px] text-slate-400 mt-1">
+              Jika penilai ini sudah pernah menilai mahasiswa tersebut, nilainya otomatis diperbarui.
+            </p>
+          </div>
+
+          <div class="space-y-2">
+            <div class="flex items-center justify-between">
+              <label class="block text-xs font-bold text-slate-600">
+                Skor Kontribusi (0 – 100) *
+              </label>
+              <input
+                :value="contribModal.score"
+                @input="sanitizeModalScore($event, false)"
+                @blur="sanitizeModalScore($event, true)"
+                type="number"
+                inputmode="numeric"
+                min="0"
+                max="100"
+                step="1"
+                class="w-20 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-center font-extrabold text-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-slate-900"
+              />
+            </div>
+            <input
+              v-model.number="contribModal.score"
+              type="range"
+              min="0"
+              max="100"
+              step="1"
+              class="w-full h-2 bg-slate-200 rounded-lg cursor-pointer accent-slate-900"
+            />
+          </div>
+
+          <div>
+            <label class="block text-xs font-bold text-slate-600 mb-1">
+              Catatan (Opsional)
+            </label>
+            <textarea
+              v-model="contribModal.note"
+              rows="2"
+              placeholder="Catatan kontribusi..."
+              class="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-slate-900"
+            />
+          </div>
+
+          <div class="pt-3 border-t border-slate-100 flex items-center justify-end gap-2">
+            <button
+              type="button"
+              @click="closeContribModal"
+              class="px-4 py-2.5 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-bold transition cursor-pointer"
+            >
+              Batal
+            </button>
+            <button
+              type="submit"
+              :disabled="savingContrib"
+              class="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-bold transition cursor-pointer"
+            >
+              <Save class="w-4 h-4" />
+              <span>{{ savingContrib ? 'Menyimpan...' : 'Simpan Nilai' }}</span>
+            </button>
+          </div>
+        </form>
       </div>
     </div>
   </div>
